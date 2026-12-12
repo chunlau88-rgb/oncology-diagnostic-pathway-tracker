@@ -154,3 +154,11 @@ class BatchEvaluateRequest(BaseModel):
     patient_ids: Optional[list[str]] = None
     max_loops: int = Field(default=3, ge=1, le=5)
     operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH
+
+
+class CSVImportRequest(BaseModel):
+    csv_text: str = Field(..., min_length=1)
+    auto_evaluate: bool = True
+    operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH
+    max_loops: int = Field(default=3, ge=1, le=5)
+

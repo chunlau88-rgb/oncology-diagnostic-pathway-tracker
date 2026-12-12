@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.adapters.csv_adapter import build_sample_csv_template, parse_synthetic_csv
 from app.adapters.fhir_adapter import (
     build_sample_fhir_bundle,
     fhir_bundle_to_synthetic_patient,
@@ -16,6 +17,7 @@ from app.agents.orchestrator import PathwayOrchestrator, SafetyGateBlockedError
 from app.database import TrackerDatabase
 from app.models import (
     BatchEvaluateRequest,
+    CSVImportRequest,
     HITLDecisionRequest,
     HITLStatus,
     OperatingScope,
@@ -181,6 +183,45 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/import/csv-template")
+    def download_csv_template() -> PlainTextResponse:
+        return PlainTextResponse(
+            content=build_sample_csv_template(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="synthetic_pathway_template.csv"'
+            },
+        )
+
+    @app.post("/api/import/csv")
+    def import_synthetic_csv(req: CSVImportRequest) -> dict[str, Any]:
+        """Parse and import synthetic CSV rows with strict PII guard, then optionally evaluate."""
+        try:
+            imported_patients = parse_synthetic_csv(req.csv_text)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        imported_ids: list[str] = []
+        for p in imported_patients:
+            db.save_patient(p)
+            imported_ids.append(p.patient_id)
+
+        batch_summary = None
+        if req.auto_evaluate:
+            batch_summary = orchestrator.evaluate_batch(
+                patient_ids=imported_ids,
+                max_loops=req.max_loops,
+                operating_scope=req.operating_scope,
+            )
+
+        return {
+            "imported_count": len(imported_ids),
+            "imported_patient_ids": imported_ids,
+            "auto_evaluated": req.auto_evaluate,
+            "operating_scope": req.operating_scope.value,
+            "batch_summary": batch_summary,
+        }
 
     @app.get("/api/adapters/fhir/sample-bundle")
     def get_sample_fhir_bundle() -> dict[str, Any]:

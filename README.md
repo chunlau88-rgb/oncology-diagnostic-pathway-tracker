@@ -43,6 +43,7 @@ Then open **http://127.0.0.1:8000** in your browser.
 - **MHRA Intended Purpose & Scope Boundary**: `docs/mhra_scope_boundary.md` (paired with the live `admin_only` vs `clinical_assist_research` scope switch in the API and UI).
 - **DCB0129 / DCB0160 Starter Hazard Log**: `docs/clinical_safety_hazard_log.md` (maps prototype controls to clinical hazards and lists remaining Trust CSO / DTAC / DPIA prerequisites).
 - **HL7 FHIR R4 (UK Core) / FDP Adapter**: `app/adapters/fhir_adapter.py` with endpoints `GET /api/adapters/fhir/sample-bundle` and `POST /api/adapters/fhir/ingest-and-evaluate` (includes a synthetic-only PII guard and emits outbound FHIR R4 `Task` worklist items).
+- **Synthetic CSV Import with PII Guard**: `app/adapters/csv_adapter.py` and the **Import Data (CSV / FHIR)** tab in the web UI (includes downloadable synthetic CSV template at `GET /api/import/csv-template` and automatic rejection of PII headers/cells).
 - **NHS Copilot Studio & App Dev Blueprint**: `docs/nhs_copilot_studio_blueprint.md` (1-to-1 handover guide mapping this prototype to Copilot Studio, Power Automate async Teams Approvals, and Trust Azure hosting).
 
 ## Plugging in a Live LLM Later

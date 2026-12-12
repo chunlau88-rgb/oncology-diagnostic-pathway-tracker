@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Oncology Diagnostic Pathway Tracker — Level 4 Multi-Agent Prototype</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23003087'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-size='14' font-weight='700' fill='white'%3EL4%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -23,6 +24,7 @@
   <nav class="tabs" aria-label="Workspace views">
     <button class="tab-btn active" data-tab="clinician">Clinician View &amp; HITL Queue</button>
     <button class="tab-btn" data-tab="patient">Patient View (Safe Tracker)</button>
+    <button class="tab-btn" data-tab="import">Import Data (CSV / FHIR)</button>
     <button class="tab-btn" data-tab="harness">Clinical Validation Harness</button>
   </nav>
 
@@ -79,7 +81,76 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 3: VALIDATION HARNESS ==================== -->
+    <!-- ==================== TAB 3: IMPORT DATA (CSV / FHIR) ==================== -->
+    <section id="tab-import" class="tab-panel">
+      <div class="alert-banner" style="background:#fffbeb; border-color:#f59e0b; border-left-color:#d97706; color:#78350f;">
+        SYNTHETIC DATA ONLY: Automatic PII guard blocks CSV columns or cells containing NHS numbers, dates of birth, UK postcodes, emails, mobile numbers, or patient names. Never upload real NHS clinic lists here.
+      </div>
+
+      <div class="import-grid">
+        <!-- Card 1: CSV Import -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>1. Import Synthetic CSV Spreadsheet</h2>
+            <a href="/api/import/csv-template" class="btn btn-small btn-secondary" download="synthetic_pathway_template.csv">Download CSV Template</a>
+          </div>
+          <p class="muted" style="margin-top:0;">
+            Upload a synthetic CSV exported from Excel/Numbers (supports optional <code>feed_*</code> columns to test Level 4 secondary-feed self-correction).
+          </p>
+
+          <div class="form-row">
+            <label for="csv-file-input">Choose a synthetic <code>.csv</code> file</label>
+            <input type="file" id="csv-file-input" accept=".csv,text/csv" />
+          </div>
+
+          <div class="form-row">
+            <label for="csv-text-input">Or preview / edit synthetic CSV rows directly</label>
+            <textarea id="csv-text-input" rows="8" class="code-textarea" placeholder="Click 'Load Example CSV' or pick a .csv file above..."></textarea>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="csv-auto-eval" checked />
+            <span>Immediately run Level 4 validation loop using the active MHRA Scope</span>
+          </label>
+
+          <div class="decision-buttons">
+            <button id="btn-load-sample-csv" class="btn btn-secondary">Load Example CSV</button>
+            <button id="btn-import-csv" class="btn btn-primary">Import CSV Cases</button>
+          </div>
+
+          <div id="csv-import-result" class="import-result hidden"></div>
+        </div>
+
+        <!-- Card 2: FHIR R4 Bundle Import -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>2. Import HL7 FHIR R4 Bundle (EPR / FDP)</h2>
+            <button id="btn-load-sample-fhir" class="btn btn-small btn-secondary">Load Sample FHIR Bundle</button>
+          </div>
+          <p class="muted" style="margin-top:0;">
+            Demonstrates thin orchestration over Trust FHIR R4 feeds (<code>Patient</code>, <code>ServiceRequest</code>, <code>DiagnosticReport</code>, <code>CarePlan</code>) and emits an outbound FHIR <code>Task</code>.
+          </p>
+
+          <div class="form-row">
+            <label for="fhir-file-input">Choose a synthetic FHIR <code>.json</code> file</label>
+            <input type="file" id="fhir-file-input" accept=".json,application/json" />
+          </div>
+
+          <div class="form-row">
+            <label for="fhir-json-input">Or preview / edit FHIR R4 Bundle JSON</label>
+            <textarea id="fhir-json-input" rows="8" class="code-textarea" placeholder="Click 'Load Sample FHIR Bundle' or pick a .json file above..."></textarea>
+          </div>
+
+          <div class="decision-buttons">
+            <button id="btn-import-fhir" class="btn btn-primary">Ingest FHIR &amp; Emit Task</button>
+          </div>
+
+          <div id="fhir-import-result" class="import-result hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: VALIDATION HARNESS ==================== -->
     <section id="tab-harness" class="tab-panel">
       <div class="panel">
         <div class="panel-header">

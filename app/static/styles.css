@@ -666,3 +666,59 @@ select {
   padding: 24px;
   text-align: center;
 }
+
+/* Import Tab */
+.import-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.import-grid > .panel {
+  min-width: 0;
+}
+
+@media (max-width: 960px) {
+  .import-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.code-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.import-result {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  background: var(--ok-bg);
+  border: 1px solid #a7dfb9;
+  color: var(--ok-text);
+  overflow: hidden;
+}
+
+.import-result.error {
+  background: var(--high-bg);
+  border-color: #f5b5b5;
+  color: var(--high-text);
+}
+
+.import-result pre {
+  margin: 8px 0 0;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  font-size: 0.76rem;
+}
+

@@ -190,6 +190,7 @@ function renderCaseInspector() {
     .join("");
 
   const flags = p.last_flags || [];
+  const trace = p.last_loop_trace || [];
   const flagsHtml =
     flags.length > 0
       ? flags
@@ -205,9 +206,10 @@ function renderCaseInspector() {
           `
           )
           .join("")
-      : `<div class="muted">No active flags recorded yet. Click "Run Validation Loop" to evaluate this stage.</div>`;
+      : trace.length > 0
+      ? `<div style="color:#146c2e; font-weight:600; font-size:0.86rem;">Evaluation passed — 0 flags raised.</div>`
+      : `<div class="muted">Not evaluated yet. Click "Run Validation Loop" to evaluate this stage.</div>`;
 
-  const trace = p.last_loop_trace || [];
   const traceHtml =
     trace.length > 0
       ? `<div class="trace-list">
@@ -587,5 +589,119 @@ document.getElementById("btn-reset-data").addEventListener("click", async () => 
 
 document.getElementById("btn-refresh-audit").addEventListener("click", refreshAll);
 document.getElementById("btn-run-harness").addEventListener("click", runHarness);
+
+// --- Import Data (CSV / FHIR) ---
+document.getElementById("csv-file-input").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  document.getElementById("csv-text-input").value = await file.text();
+  showToast(`Loaded '${file.name}' into preview. Click 'Import CSV Cases' to run PII check and import.`);
+});
+
+document.getElementById("btn-load-sample-csv").addEventListener("click", async () => {
+  try {
+    const res = await fetch("/api/import/csv-template");
+    document.getElementById("csv-text-input").value = await res.text();
+    showToast("Loaded synthetic CSV example into preview.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+document.getElementById("btn-import-csv").addEventListener("click", async () => {
+  const csv_text = document.getElementById("csv-text-input").value.trim();
+  const auto_evaluate = document.getElementById("csv-auto-eval").checked;
+  const operating_scope = document.getElementById("operating-scope-select").value;
+  const box = document.getElementById("csv-import-result");
+
+  if (!csv_text) {
+    showToast("Select a .csv file or click 'Load Example CSV' first.", true);
+    return;
+  }
+
+  try {
+    const res = await api("/api/import/csv", {
+      method: "POST",
+      body: JSON.stringify({ csv_text, auto_evaluate, operating_scope, max_loops: 3 }),
+    });
+    box.classList.remove("hidden", "error");
+    const batchMsg = res.batch_summary ? ` ${res.batch_summary.batch_prompt}` : "";
+    box.innerHTML = `
+      <strong>Imported ${res.imported_count} synthetic case(s):</strong>
+      ${escapeHtml(res.imported_patient_ids.join(", "))}.${escapeHtml(batchMsg)}
+      <div style="margin-top:6px;">Switch to <strong>Clinician View</strong> to review them in the cohort list.</div>
+    `;
+    showToast(`Imported ${res.imported_count} synthetic CSV case(s).`);
+    if (res.imported_patient_ids.length > 0) {
+      state.selectedPatientId = res.imported_patient_ids[0];
+    }
+    await refreshAll();
+  } catch (err) {
+    box.classList.remove("hidden");
+    box.classList.add("error");
+    box.innerHTML = `<strong>Import Blocked:</strong> ${escapeHtml(err.message)}`;
+    showToast(err.message, true);
+  }
+});
+
+document.getElementById("fhir-file-input").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  document.getElementById("fhir-json-input").value = await file.text();
+  showToast(`Loaded '${file.name}' into FHIR JSON preview.`);
+});
+
+document.getElementById("btn-load-sample-fhir").addEventListener("click", async () => {
+  try {
+    const bundle = await api("/api/adapters/fhir/sample-bundle");
+    document.getElementById("fhir-json-input").value = JSON.stringify(bundle, null, 2);
+    showToast("Loaded synthetic FHIR R4 Bundle into preview.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+document.getElementById("btn-import-fhir").addEventListener("click", async () => {
+  const raw = document.getElementById("fhir-json-input").value.trim();
+  const operating_scope = document.getElementById("operating-scope-select").value;
+  const box = document.getElementById("fhir-import-result");
+
+  if (!raw) {
+    showToast("Load the sample FHIR bundle or select a .json file first.", true);
+    return;
+  }
+
+  let bundle;
+  try {
+    bundle = JSON.parse(raw);
+  } catch {
+    box.classList.remove("hidden");
+    box.classList.add("error");
+    box.innerHTML = `<strong>Invalid JSON:</strong> Check the FHIR Bundle syntax.`;
+    return;
+  }
+
+  try {
+    const res = await api(
+      `/api/adapters/fhir/ingest-and-evaluate?operating_scope=${encodeURIComponent(operating_scope)}`,
+      { method: "POST", body: JSON.stringify(bundle) }
+    );
+    box.classList.remove("hidden", "error");
+    box.innerHTML = `
+      <strong>Ingested ${escapeHtml(res.patient.patient_id)}</strong> (scope: ${escapeHtml(res.operating_scope)}, passes: ${res.summary.passes_run}).
+      <div>${escapeHtml(res.summary.prompt_message)}</div>
+      <div style="margin-top:6px;"><strong>Outbound FHIR R4 Task (for EPR / FDP worklist):</strong></div>
+      <pre>${escapeHtml(JSON.stringify(res.fhir_task, null, 2))}</pre>
+    `;
+    showToast(`FHIR bundle ${res.patient.patient_id} ingested and evaluated.`);
+    state.selectedPatientId = res.patient.patient_id;
+    await refreshAll();
+  } catch (err) {
+    box.classList.remove("hidden");
+    box.classList.add("error");
+    box.innerHTML = `<strong>FHIR Ingest Blocked:</strong> ${escapeHtml(err.message)}`;
+    showToast(err.message, true);
+  }
+});
 
 init();

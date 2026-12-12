@@ -315,3 +315,51 @@ def test_fhir_adapter_rejects_pii_fields(client: TestClient) -> None:
     assert resp.status_code == 400
     assert "Synthetic-only guard rejected" in resp.json()["detail"]
 
+
+def test_csv_template_import_and_level4_evaluation(client: TestClient) -> None:
+    tpl_resp = client.get("/api/import/csv-template")
+    assert tpl_resp.status_code == 200
+    csv_text = tpl_resp.text
+
+    imp_resp = client.post(
+        "/api/import/csv",
+        json={
+            "csv_text": csv_text,
+            "auto_evaluate": True,
+            "operating_scope": "clinical_assist_research",
+        },
+    )
+    assert imp_resp.status_code == 200
+    data = imp_resp.json()
+    assert data["imported_count"] == 2
+    assert data["imported_patient_ids"] == ["SYN-CSV-001", "SYN-CSV-002"]
+
+    summary = data["batch_summary"]
+    # SYN-CSV-001 pauses (missing biopsy/histopathology); SYN-CSV-002 self-corrects via feed_imaging_report_status
+    assert summary["paused_patient_ids"] == ["SYN-CSV-001"]
+    assert summary["ready_patient_ids"] == ["SYN-CSV-002"]
+    assert summary["self_corrected_patient_ids"] == ["SYN-CSV-002"]
+
+
+def test_csv_import_rejects_forbidden_pii_headers(client: TestClient) -> None:
+    bad_csv = (
+        "patient_id,nhs_number,patient_name,suspected_tumour_stream,referral_date,current_stage\n"
+        "SYN-999,1234567890,Test Person,Lung,2026-12-01,referral\n"
+    )
+    resp = client.post("/api/import/csv", json={"csv_text": bad_csv})
+    assert resp.status_code == 400
+    assert "forbidden identifiable column" in resp.json()["detail"]
+
+
+def test_csv_import_rejects_pii_hidden_inside_cells(client: TestClient) -> None:
+    nhs_in_notes = (
+        "patient_id,suspected_tumour_stream,referral_date,current_stage,clinician_notes\n"
+        "SYN-998,Lung,2026-12-01,referral,Patient NHS 943 476 5919 lives at SW1A 1AA\n"
+    )
+    resp = client.post("/api/import/csv", json={"csv_text": nhs_in_notes})
+    assert resp.status_code == 400
+    assert "Synthetic-only PII guard rejected row 2" in resp.json()["detail"]
+    # Ensure the sensitive number itself is NOT echoed back in the error message
+    assert "943 476 5919" not in resp.json()["detail"]
+
+
