@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Oncology Diagnostic Pathway Tracker — Level 4 Multi-Agent Prototype</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-badge">L4</div>
+      <div>
+        <h1>Oncology Diagnostic Pathway Tracker</h1>
+        <p class="subtitle">NHS 28-Day Faster Diagnosis Prototype &middot; Self-Evaluating Validation Loop &amp; HITL Safety Gate</p>
+      </div>
+    </div>
+    <div class="synthetic-banner" role="status">
+      SYNTHETIC TEST DATA ONLY &mdash; NOT FOR REAL CLINICAL USE
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="Workspace views">
+    <button class="tab-btn active" data-tab="clinician">Clinician View &amp; HITL Queue</button>
+    <button class="tab-btn" data-tab="patient">Patient View (Safe Tracker)</button>
+    <button class="tab-btn" data-tab="harness">Clinical Validation Harness</button>
+  </nav>
+
+  <main class="container">
+    <!-- ==================== TAB 1: CLINICIAN VIEW ==================== -->
+    <section id="tab-clinician" class="tab-panel active">
+      <div class="toolbar">
+        <div class="metrics-row" id="clinician-metrics"></div>
+        <div class="toolbar-actions">
+          <select id="operating-scope-select" aria-label="MHRA Operating Scope" style="width:auto; font-weight:600;">
+            <option value="clinical_assist_research">Scope: Clinical Assist (Research / Potential SaMD)</option>
+            <option value="admin_only">Scope: Admin-Only (Non-SaMD Pathway Tracking)</option>
+          </select>
+          <button id="btn-run-batch" class="btn btn-primary">Run Level 4 Batch Check</button>
+          <button id="btn-reset-data" class="btn btn-secondary">Reset Synthetic Cohort</button>
+        </div>
+      </div>
+
+      <div id="hitl-global-banner" class="alert-banner hidden"></div>
+
+      <div class="clinician-grid">
+        <!-- Left column: Synthetic Patient Cohort -->
+        <aside class="panel">
+          <div class="panel-header">
+            <h2>Pathway Cohort (Synthetic)</h2>
+            <span class="muted" id="cohort-count"></span>
+          </div>
+          <div id="patient-list" class="patient-list"></div>
+        </aside>
+
+        <!-- Right column: Case Inspector + Loop Trace + HITL Sign-Off -->
+        <section class="panel" id="case-inspector">
+          <div class="empty-state">Select a synthetic case on the left to inspect its pathway, validation loop trace, and HITL controls.</div>
+        </section>
+      </div>
+
+      <section class="panel audit-panel">
+        <div class="panel-header">
+          <h2>Immutable Audit Trail</h2>
+          <button id="btn-refresh-audit" class="btn btn-small btn-secondary">Refresh</button>
+        </div>
+        <div id="audit-log-list" class="audit-list"></div>
+      </section>
+    </section>
+
+    <!-- ==================== TAB 2: PATIENT VIEW ==================== -->
+    <section id="tab-patient" class="tab-panel">
+      <div class="patient-view-wrapper">
+        <div class="panel patient-selector-bar">
+          <label for="patient-view-select"><strong>Preview Patient View for synthetic case:</strong></label>
+          <select id="patient-view-select"></select>
+        </div>
+        <div id="patient-view-card" class="panel patient-card"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: VALIDATION HARNESS ==================== -->
+    <section id="tab-harness" class="tab-panel">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Clinical Validation &amp; Human Testing Harness</h2>
+            <p class="muted">
+              Simulates missing data, unlinked hospital feeds, ambiguous clinical notes, acute oncology red flags,
+              and 28-day FDS breaches to verify the Level 4 validation loop and HITL pause gate.
+            </p>
+          </div>
+          <button id="btn-run-harness" class="btn btn-primary">Run All 7 Validation Scenarios</button>
+        </div>
+        <div id="harness-summary" class="harness-summary"></div>
+        <div id="harness-results" class="harness-results"></div>
+      </div>
+
+      <div class="panel checklist-panel">
+        <h2>Human Clinical Tester Sign-Off Checklist (Local Session)</h2>
+        <p class="muted">Use these checks during structured clinical validation before considering any pilot.</p>
+        <ul class="tester-checklist" id="tester-checklist">
+          <li><label><input type="checkbox" /> Verified self-correction (Case B) pulls verified feed data without inventing missing results.</label></li>
+          <li><label><input type="checkbox" /> Verified missing biopsy/histology (Case C &amp; Case G) pauses for HITL with clear prompt.</label></li>
+          <li><label><input type="checkbox" /> Verified AI reviewer catches ambiguous MDT notes (Case D) even when fields look filled.</label></li>
+          <li><label><input type="checkbox" /> Verified acute oncology red flag (Case E — MSCC) enforces a mandatory clinician safety-action comment.</label></li>
+          <li><label><input type="checkbox" /> Verified safety gate blocks autonomous advancement (HTTP 403) without clinician sign-off.</label></li>
+          <li><label><input type="checkbox" /> Verified Patient View never shows unapproved stages, internal flags, or clinician notes.</label></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden" role="alert"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
