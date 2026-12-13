@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import date
-
 from app.agents.data_checker import is_value_missing_or_incomplete
 from app.models import (
     FlagSeverity,
@@ -13,19 +11,9 @@ from app.models import (
 )
 from app.pathway_config import (
     ACUTE_ONCOLOGY_RED_FLAGS,
-    FDS_TARGET_DAYS,
-    FDS_WARNING_DAYS,
     STAGE_SPECS,
 )
-
-
-def _parse_iso_date(value: object) -> date | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return date.fromisoformat(value.strip())
-    except ValueError:
-        return None
+from app.waiting_time import parse_iso_date
 
 
 class DeterministicValidatorAgent:
@@ -40,7 +28,7 @@ class DeterministicValidatorAgent:
     def evaluate(
         self,
         patient: SyntheticPatient,
-        operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH,
+        operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY,
     ) -> list[ValidationFlag]:
         flags: list[ValidationFlag] = []
         spec = STAGE_SPECS[patient.current_stage]
@@ -88,37 +76,38 @@ class DeterministicValidatorAgent:
                         )
                     )
 
-        # 3. NHS 28-day Faster Diagnosis Standard (FDS) breach / warning checks
-        if patient.days_on_pathway > FDS_TARGET_DAYS:
+        # 3. Administrative review of the supplied synthetic snapshot.
+        wait = patient.waiting_time
+        if wait.status == "unknown":
             flags.append(
                 ValidationFlag(
-                    code="FDS_28_DAY_BREACH",
-                    severity=FlagSeverity.HIGH_RISK,
-                    source=FlagSource.DETERMINISTIC_RULE,
-                    field_name="days_on_pathway",
-                    can_auto_resolve=False,
-                    message=(
-                        f"Pathway day {patient.days_on_pathway} exceeds the 28-day "
-                        "Faster Diagnosis Standard target. Urgent clinical escalation needed."
-                    ),
-                )
-            )
-        elif patient.days_on_pathway >= FDS_WARNING_DAYS:
-            flags.append(
-                ValidationFlag(
-                    code="FDS_BREACH_RISK",
+                    code="DEMO_WAIT_UNKNOWN",
                     severity=FlagSeverity.WARNING,
                     source=FlagSource.DETERMINISTIC_RULE,
                     field_name="days_on_pathway",
-                    can_auto_resolve=False,
+                    message="Waiting time unknown. Check the referral date, supplied day count and any communication date.",
+                )
+            )
+        elif wait.status in {"watch", "over_28_days"}:
+            over_threshold = wait.status == "over_28_days"
+            flags.append(
+                ValidationFlag(
+                    code="DEMO_WAIT_OVER_28_DAYS" if over_threshold else "DEMO_WAIT_WATCH",
+                    severity=FlagSeverity.WARNING,
+                    source=FlagSource.DETERMINISTIC_RULE,
+                    field_name="days_on_pathway",
                     message=(
-                        f"Pathway day {patient.days_on_pathway} is approaching the "
-                        "28-day Faster Diagnosis Standard limit."
+                        f"Synthetic waiting-time snapshot at day {wait.days}. "
+                        "Check the referral and outcome communication record with the pathway team."
                     ),
                 )
             )
 
-        if patient.days_on_pathway > spec.target_day + 3 and patient.current_stage != PathwayStage.DIAGNOSIS_AND_PLAN:
+        if (
+            wait.status in {"open", "watch", "over_28_days"}
+            and wait.days is not None and wait.days > spec.target_day + 3
+            and patient.current_stage != PathwayStage.DIAGNOSIS_AND_PLAN
+        ):
             flags.append(
                 ValidationFlag(
                     code="STAGE_MILESTONE_DELAY",
@@ -127,19 +116,19 @@ class DeterministicValidatorAgent:
                     field_name="days_on_pathway",
                     can_auto_resolve=False,
                     message=(
-                        f"Case is on day {patient.days_on_pathway}, beyond target day "
+                        f"Snapshot day {wait.days} exceeds the illustrative local milestone of day "
                         f"{spec.target_day} for '{spec.display_name}'."
                     ),
                 )
             )
 
         # 4. Date sequence integrity check
-        ref_date = _parse_iso_date(patient.referral_date)
+        ref_date = parse_iso_date(patient.referral_date)
         date_fields = ("triage_date", "mdt_date", "diagnosis_communicated_date")
         for df in date_fields:
             raw_val = patient.stage_data.get(df)
             if raw_val and not is_value_missing_or_incomplete(raw_val):
-                parsed = _parse_iso_date(raw_val)
+                parsed = parse_iso_date(raw_val)
                 if parsed is None:
                     flags.append(
                         ValidationFlag(

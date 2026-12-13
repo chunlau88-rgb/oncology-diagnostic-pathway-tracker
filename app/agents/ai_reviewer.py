@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -39,7 +40,7 @@ class AIReviewerBase(ABC):
         patient: SyntheticPatient,
         deterministic_flags: list[ValidationFlag],
         target_stage_for_patient: PathwayStage,
-        operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH,
+        operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY,
     ) -> AIReviewResult:
         raise NotImplementedError
 
@@ -72,13 +73,8 @@ class SimulatedClinicalAIReviewer(AIReviewerBase):
         "equivocal": 0.35,
     }
 
-    def review(
-        self,
-        patient: SyntheticPatient,
-        deterministic_flags: list[ValidationFlag],
-        target_stage_for_patient: PathwayStage,
-        operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH,
-    ) -> AIReviewResult:
+    @staticmethod
+    def template_review(target_stage_for_patient: PathwayStage) -> AIReviewResult:
         spec = STAGE_SPECS[target_stage_for_patient]
         draft_update = PatientSafeUpdate(
             stage=target_stage_for_patient,
@@ -90,17 +86,21 @@ class SimulatedClinicalAIReviewer(AIReviewerBase):
             published=False,
         )
 
-        # In strict admin_only (non-SaMD) scope, do NOT perform AI clinical note interpretation.
+        return AIReviewResult(
+            flags=[], uncertainty_score=0.0, draft_patient_update=draft_update,
+            rationale="Prepared the stage template for review. Clinical text screening is off.",
+        )
+
+    def review(
+        self,
+        patient: SyntheticPatient,
+        deterministic_flags: list[ValidationFlag],
+        target_stage_for_patient: PathwayStage,
+        operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY,
+    ) -> AIReviewResult:
+        template = self.template_review(target_stage_for_patient)
         if operating_scope == OperatingScope.ADMIN_ONLY:
-            return AIReviewResult(
-                flags=[],
-                uncertainty_score=0.0,
-                draft_patient_update=draft_update,
-                rationale=(
-                    "Operating in admin_only (non-SaMD) scope: clinical note AI reasoning "
-                    "disabled; prepared standard template patient update for clinician approval."
-                ),
-            )
+            return template
 
         notes_lower = (patient.clinician_notes or "").lower()
         stage_text = " ".join(str(v).lower() for v in patient.stage_data.values() if v is not None)
@@ -165,6 +165,32 @@ class SimulatedClinicalAIReviewer(AIReviewerBase):
         return AIReviewResult(
             flags=ai_flags,
             uncertainty_score=uncertainty,
-            draft_patient_update=draft_update,
+            draft_patient_update=template.draft_patient_update,
             rationale=rationale,
         )
+
+
+def build_ai_reviewer(
+    mode: str | None = None,
+    *,
+    ollama_model: str | None = None,
+    ollama_base_url: str | None = None,
+    ollama_timeout_seconds: float | None = None,
+    ollama_think: bool | None = None,
+) -> AIReviewerBase:
+    """Create the configured AI reviewer backend ('simulated' or 'ollama')."""
+    selected_mode = (mode or os.environ.get("AI_REVIEWER_MODE") or "simulated").strip().lower()
+    if selected_mode == "simulated":
+        return SimulatedClinicalAIReviewer()
+    if selected_mode == "ollama":
+        from app.agents.ollama_reviewer import OllamaMedGemmaReviewer
+
+        return OllamaMedGemmaReviewer(
+            model=ollama_model,
+            base_url=ollama_base_url,
+            timeout_seconds=ollama_timeout_seconds,
+            think=ollama_think,
+        )
+    raise ValueError(
+        f"Unsupported AI_REVIEWER_MODE '{selected_mode}'. Expected 'simulated' or 'ollama'."
+    )

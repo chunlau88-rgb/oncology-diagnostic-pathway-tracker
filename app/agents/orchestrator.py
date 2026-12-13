@@ -65,7 +65,13 @@ class PathwayOrchestrator:
         self,
         patient_id: str,
         max_loops: int = 3,
-        operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH,
+        operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY,
+    ) -> dict[str, Any]:
+        with self.db.transaction():
+            return self._evaluate_patient(patient_id, max_loops, operating_scope)
+
+    def _evaluate_patient(
+        self, patient_id: str, max_loops: int, operating_scope: OperatingScope
     ) -> dict[str, Any]:
         patient = self.db.get_patient(patient_id)
         if patient is None:
@@ -78,6 +84,11 @@ class PathwayOrchestrator:
                 "review_item": None,
                 "message": "Pathway already completed and signed off.",
             }
+
+        existing_pending = self.db.get_pending_review_for_patient(patient_id)
+        if (existing_pending and existing_pending.operating_scope == OperatingScope.CLINICAL_ASSIST_RESEARCH
+                and operating_scope == OperatingScope.ADMIN_ONLY):
+            raise ValueError("A research review is pending. Record its disposition before switching to administrative checks.")
 
         evaluation: ConductorEvaluation = self.conductor.run_validation_loop(
             patient=patient, max_loops=max_loops, operating_scope=operating_scope
@@ -95,16 +106,11 @@ class PathwayOrchestrator:
         patient.updated_at = utc_now_iso()
         self.db.save_patient(patient)
 
-        # Create or update the pending HITL review item (required for both flagged pause
-        # and explicit sign-off before stage progression / patient update)
-        existing_pending = self.db.get_pending_review_for_patient(patient.patient_id)
-        review_id = (
-            existing_pending.review_id
-            if existing_pending
-            else f"REV-{uuid.uuid4().hex[:8].upper()}"
-        )
+        if existing_pending:
+            existing_pending.status = HITLStatus.SUPERSEDED
+            self.db.save_review(existing_pending)
         review_item = HITLReviewItem(
-            review_id=review_id,
+            review_id=f"REV-{uuid.uuid4().hex.upper()}",
             patient_id=patient.patient_id,
             operating_scope=evaluation.operating_scope,
             current_stage=evaluation.current_stage,
@@ -116,6 +122,7 @@ class PathwayOrchestrator:
             loop_passes_run=evaluation.passes_run,
             loop_trace=evaluation.loop_trace,
             draft_patient_update=evaluation.draft_patient_update,
+            draft_version=2,
         )
         self.db.save_review(review_item)
 
@@ -128,7 +135,7 @@ class PathwayOrchestrator:
                     f"Self-corrected {len(evaluation.self_corrected_fields)} field(s) "
                     f"from secondary hospital feeds: {', '.join(evaluation.self_corrected_fields.keys())}."
                 ),
-                metadata={"reconciled_fields": evaluation.self_corrected_fields},
+                metadata={"reconciled_fields": sorted(evaluation.self_corrected_fields)},
             )
 
         self._log_audit(
@@ -155,7 +162,13 @@ class PathwayOrchestrator:
         self,
         patient_ids: list[str] | None = None,
         max_loops: int = 3,
-        operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH,
+        operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY,
+    ) -> dict[str, Any]:
+        with self.db.transaction():
+            return self._evaluate_batch(patient_ids, max_loops, operating_scope)
+
+    def _evaluate_batch(
+        self, patient_ids: list[str] | None, max_loops: int, operating_scope: OperatingScope
     ) -> dict[str, Any]:
         if patient_ids is None:
             targets = [
@@ -234,6 +247,12 @@ class PathwayOrchestrator:
     def submit_hitl_decision(
         self, review_id: str, request: HITLDecisionRequest
     ) -> dict[str, Any]:
+        with self.db.transaction():
+            return self._submit_hitl_decision(review_id, request)
+
+    def _submit_hitl_decision(
+        self, review_id: str, request: HITLDecisionRequest
+    ) -> dict[str, Any]:
         review = self.db.get_review(review_id)
         if review is None:
             raise KeyError(f"HITL review '{review_id}' not found.")
@@ -244,10 +263,21 @@ class PathwayOrchestrator:
         if patient is None:
             raise KeyError(f"Synthetic patient '{review.patient_id}' not found.")
 
-        # Apply any missing-field updates supplied by the clinician during review
+        if not request.clinician_name.strip():
+            raise ValueError("Enter a synthetic reviewer alias.")
+        if patient.current_stage != review.current_stage:
+            raise ValueError("The stage has changed. Run a fresh evaluation before signing off.")
+        if request.decision == "approve" and request.publish_patient_update:
+            if review.draft_version < 2 or review.draft_patient_update.stage != patient.current_stage:
+                raise ValueError("Refresh the review to generate a draft for the current stage before publishing.")
+
         if request.resolved_field_updates:
-            for k, v in request.resolved_field_updates.items():
-                patient.stage_data[k] = v
+            if request.decision != "hold":
+                raise ValueError("Choose Hold to save corrections, then run a fresh check before approval.")
+            missing = {f.field_name for f in review.flags if f.code == "MISSING_MANDATORY_FIELD"}
+            if not request.resolved_field_updates.keys() <= missing:
+                raise ValueError("Corrections must refer to fields marked missing in this review.")
+            patient.stage_data.update(request.resolved_field_updates)
 
         # Safety check: approving a case with a CRITICAL_RED_FLAG requires a documented clinical action comment
         has_critical = any(
@@ -262,6 +292,9 @@ class PathwayOrchestrator:
                 "Critical acute oncology red flag present: clinician must enter a "
                 "documented safety action comment before signing off."
             )
+        if (request.decision == "approve" and not request.clinician_comment.strip()
+                and any(f.severity == FlagSeverity.HIGH_RISK for f in review.flags)):
+            raise ValueError("Record a reason before approving a review with a high-risk flag.")
 
         now = utc_now_iso()
         review.reviewed_by = request.clinician_name.strip()
@@ -314,7 +347,7 @@ class PathwayOrchestrator:
                     "review_id": review.review_id,
                     "advance_stage": request.advance_stage,
                     "publish_patient_update": request.publish_patient_update,
-                    "comment": review.clinician_comment,
+                    "reason_recorded": bool(review.clinician_comment),
                 },
             )
 
@@ -325,7 +358,7 @@ class PathwayOrchestrator:
                 patient_id=patient.patient_id,
                 actor=review.reviewed_by,
                 event_type="HITL_HELD",
-                summary=f"Clinician placed case on hold pending further information. Note: {review.clinician_comment or 'none'}",
+                summary="Reviewer placed the case on hold pending further information.",
                 metadata={"review_id": review.review_id},
             )
 
@@ -336,7 +369,7 @@ class PathwayOrchestrator:
                 patient_id=patient.patient_id,
                 actor=review.reviewed_by,
                 event_type="HITL_REJECTED",
-                summary=f"Clinician rejected progression. Note: {review.clinician_comment or 'none'}",
+                summary="Reviewer rejected progression.",
                 metadata={"review_id": review.review_id},
             )
 

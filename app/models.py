@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from app.waiting_time import WaitingTimeSnapshot, assess_demo_wait
 
 
 def utc_now_iso() -> str:
@@ -26,10 +28,9 @@ class WorkflowStatus(str, Enum):
 
 
 class OperatingScope(str, Enum):
-    """Explicit MHRA regulatory scope switch.
+    """Prototype operating modes.
 
-    - admin_only: Strictly administrative completeness, date integrity, and 28-day FDS
-      operational tracking (designed to stay outside SaMD clinical triage).
+    - admin_only: Administrative completeness, date integrity and synthetic waiting-time checks.
     - clinical_assist_research: Adds acute oncology red-flag text screening and AI
       ambiguity scoring (potential SaMD boundary — for research/validation testing only).
     """
@@ -55,6 +56,7 @@ class HITLStatus(str, Enum):
     APPROVED = "approved"
     HELD = "held"
     REJECTED = "rejected"
+    SUPERSEDED = "superseded"
 
 
 class ValidationFlag(BaseModel):
@@ -89,7 +91,9 @@ class PatientSafeUpdate(BaseModel):
 class HITLReviewItem(BaseModel):
     review_id: str
     patient_id: str
+    # Records written before scope was stored used the original research behaviour.
     operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH
+    draft_version: int = 1  # Legacy drafts may describe the proposed next stage.
     current_stage: PathwayStage
     proposed_next_stage: Optional[PathwayStage] = None
     prompt_message: str = "Review these flagged items before finalizing."
@@ -114,7 +118,7 @@ class SyntheticPatient(BaseModel):
     scenario_tag: str = "custom"
     suspected_tumour_stream: str
     referral_date: str  # YYYY-MM-DD
-    days_on_pathway: int = 0
+    days_on_pathway: int | None = None
     current_stage: PathwayStage = PathwayStage.REFERRAL
     workflow_status: WorkflowStatus = WorkflowStatus.ACTIVE
     stage_data: dict[str, Any] = Field(default_factory=dict)
@@ -127,6 +131,16 @@ class SyntheticPatient(BaseModel):
     last_flags: list[ValidationFlag] = Field(default_factory=list)
     last_loop_trace: list[LoopTraceStep] = Field(default_factory=list)
     updated_at: str = Field(default_factory=utc_now_iso)
+
+    @computed_field
+    @property
+    def waiting_time(self) -> WaitingTimeSnapshot:
+        return assess_demo_wait(
+            self.referral_date,
+            self.days_on_pathway,
+            self.stage_data.get("diagnosis_communicated_date"),
+            self.workflow_status == WorkflowStatus.COMPLETED,
+        )
 
 
 class AuditEntry(BaseModel):
@@ -153,12 +167,12 @@ class HITLDecisionRequest(BaseModel):
 class BatchEvaluateRequest(BaseModel):
     patient_ids: Optional[list[str]] = None
     max_loops: int = Field(default=3, ge=1, le=5)
-    operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH
+    operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY
 
 
 class CSVImportRequest(BaseModel):
     csv_text: str = Field(..., min_length=1)
     auto_evaluate: bool = True
-    operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH
+    operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY
     max_loops: int = Field(default=3, ge=1, le=5)
 

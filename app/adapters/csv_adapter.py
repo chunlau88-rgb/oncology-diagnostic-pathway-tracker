@@ -5,6 +5,7 @@ import io
 import re
 from typing import Any
 
+from app.adapters.import_guard import contains_identifier_pattern, require_synthetic_id
 from app.models import PathwayStage, SyntheticPatient, WorkflowStatus
 
 # Column headers strongly indicative of real patient-identifiable information (PII)
@@ -42,14 +43,6 @@ FORBIDDEN_PII_HEADERS: set[str] = {
     "email_address",
     "gp_name",
 }
-
-# Cell-level PII patterns (never echo matched content back in error messages)
-NHS_NUMBER_CELL_RE = re.compile(r"\b\d{3}[\s-]?\d{3}[\s-]?\d{4}\b")
-UK_POSTCODE_RE = re.compile(
-    r"\b[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}\b", re.IGNORECASE
-)
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-UK_PHONE_RE = re.compile(r"(?:\+44\s?|0)7\d{3}[\s-]?\d{6}\b")
 
 BOOLEAN_FIELDS: set[str] = {
     "triage_clinician_confirmed",
@@ -146,42 +139,23 @@ def _coerce_field_value(field: str, raw: str) -> Any:
 
 
 def _scan_headers_for_pii(raw_headers: list[str]) -> None:
-    flagged: list[str] = []
-    for h in raw_headers:
-        norm = _normalise_header(h)
-        if norm in FORBIDDEN_PII_HEADERS:
-            flagged.append(h.strip())
-    if flagged:
+    headers = [_normalise_header(h) for h in raw_headers]
+    if FORBIDDEN_PII_HEADERS.intersection(headers):
         raise ValueError(
-            "Synthetic-only PII guard rejected CSV containing forbidden identifiable column(s): "
-            f"{', '.join(flagged)}. Remove all real patient identifiers before uploading."
+            "Synthetic-only PII guard rejected CSV containing a forbidden identifiable column. "
+            "Only upload records invented for this demonstration."
         )
+    allowed = set(TEMPLATE_COLUMNS) | {f"feed_{field}" for field in ALL_STAGE_FIELDS}
+    if len(set(headers)) != len(headers) or not set(headers) <= allowed:
+        raise ValueError("CSV contains duplicate or unsupported columns. Use the synthetic template.")
 
 
 def _scan_row_for_pii(row_num: int, row: dict[str, str]) -> None:
     for col, value in row.items():
-        if not value:
-            continue
-        text = str(value).strip()
-        if NHS_NUMBER_CELL_RE.search(text):
+        if contains_identifier_pattern(value):
             raise ValueError(
                 f"Synthetic-only PII guard rejected row {row_num} (column '{col}'): "
-                "value resembles a 10-digit NHS number."
-            )
-        if UK_POSTCODE_RE.search(text):
-            raise ValueError(
-                f"Synthetic-only PII guard rejected row {row_num} (column '{col}'): "
-                "value resembles a UK postcode."
-            )
-        if EMAIL_RE.search(text):
-            raise ValueError(
-                f"Synthetic-only PII guard rejected row {row_num} (column '{col}'): "
-                "value contains an email address."
-            )
-        if UK_PHONE_RE.search(text):
-            raise ValueError(
-                f"Synthetic-only PII guard rejected row {row_num} (column '{col}'): "
-                "value resembles a UK mobile number."
+                "value resembles a personal identifier."
             )
 
 
@@ -211,6 +185,8 @@ def parse_synthetic_csv(csv_text: str) -> list[SyntheticPatient]:
     seen_ids: set[str] = set()
 
     for idx, raw_row in enumerate(reader, start=2):
+        if None in raw_row:
+            raise ValueError(f"Row {idx} has more cells than the CSV header.")
         # Skip completely blank lines
         if not any((v or "").strip() for v in raw_row.values()):
             continue
@@ -218,11 +194,9 @@ def parse_synthetic_csv(csv_text: str) -> list[SyntheticPatient]:
         row = {_normalise_header(k): (v or "").strip() for k, v in raw_row.items() if k}
         _scan_row_for_pii(idx, row)
 
-        patient_id = row.get("patient_id", "")
-        if not patient_id:
-            raise ValueError(f"Row {idx}: 'patient_id' cannot be blank.")
+        patient_id = require_synthetic_id(row.get("patient_id"))
         if patient_id in seen_ids:
-            raise ValueError(f"Row {idx}: duplicate synthetic patient_id '{patient_id}' in CSV.")
+            raise ValueError(f"Row {idx} repeats a case ID in this CSV.")
         seen_ids.add(patient_id)
 
         raw_stage = row.get("current_stage", "").lower()
@@ -231,14 +205,14 @@ def parse_synthetic_csv(csv_text: str) -> list[SyntheticPatient]:
         except ValueError as exc:
             valid = ", ".join(s.value for s in PathwayStage)
             raise ValueError(
-                f"Row {idx} ({patient_id}): invalid current_stage '{raw_stage}'. "
+                f"Row {idx}: invalid current_stage. "
                 f"Expected one of: {valid}."
             ) from exc
 
-        raw_days = row.get("days_on_pathway", "0") or "0"
+        raw_days = row.get("days_on_pathway")
         try:
-            days = int(raw_days)
-            if days < 0:
+            days = int(raw_days) if raw_days else None
+            if days is not None and days < 0:
                 raise ValueError("negative")
         except ValueError as exc:
             raise ValueError(

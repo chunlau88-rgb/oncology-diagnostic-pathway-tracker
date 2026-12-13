@@ -69,6 +69,40 @@ body {
   color: #c9ddf4;
 }
 
+.topbar-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.reviewer-pill {
+  background: rgba(255, 255, 255, 0.14);
+  color: #eef5ff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  font-weight: 600;
+  font-size: 0.78rem;
+  padding: 6px 11px;
+  border-radius: 6px;
+}
+
+.reviewer-pill.ok {
+  background: #146c2e;
+  border-color: #2f9e53;
+  color: #ffffff;
+}
+
+.reviewer-pill.warn {
+  background: #9a3412;
+  border-color: #ea580c;
+  color: #ffffff;
+}
+
+.btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .synthetic-banner {
   background: #ffeb3b;
   color: #1d1d1d;

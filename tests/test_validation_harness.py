@@ -61,8 +61,9 @@ def orchestrator() -> PathwayOrchestrator:
 
 @pytest.fixture()
 def client(tmp_path) -> TestClient:
-    app = create_app(db_path=tmp_path / "test_tracker.db")
-    return TestClient(app)
+    app = create_app(db_path=tmp_path / "test_tracker.db", enable_research=True)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 def test_clean_control_passes_on_pass_1_without_auto_advancing(orchestrator: PathwayOrchestrator) -> None:
@@ -114,7 +115,7 @@ def test_missing_biopsy_pauses_for_hitl_and_never_fabricates(orchestrator: Pathw
 
 
 def test_ai_reviewer_catches_ambiguous_mdt_notes(orchestrator: PathwayOrchestrator) -> None:
-    res = orchestrator.evaluate_patient("SYN-004")
+    res = orchestrator.evaluate_patient("SYN-004", operating_scope=OperatingScope.CLINICAL_ASSIST_RESEARCH)
     ev = res["evaluation"]
 
     assert ev.requires_hitl_pause is True
@@ -131,7 +132,7 @@ def test_ai_reviewer_cannot_clear_deterministic_safety_flags() -> None:
     conductor = PathwayConductor(ai_reviewer=BlindMockAIReviewer())
     orch = PathwayOrchestrator(db=db, conductor=conductor)
 
-    res = orch.evaluate_patient("SYN-005")
+    res = orch.evaluate_patient("SYN-005", operating_scope=OperatingScope.CLINICAL_ASSIST_RESEARCH)
     ev = res["evaluation"]
 
     # Even with a blind AI reviewer claiming uncertainty=0.0, deterministic MSCC red flag MUST hold
@@ -140,7 +141,7 @@ def test_ai_reviewer_cannot_clear_deterministic_safety_flags() -> None:
 
 
 def test_acute_red_flag_requires_documented_clinician_comment(orchestrator: PathwayOrchestrator) -> None:
-    res = orchestrator.evaluate_patient("SYN-005")
+    res = orchestrator.evaluate_patient("SYN-005", operating_scope=OperatingScope.CLINICAL_ASSIST_RESEARCH)
     review = res["review_item"]
     assert review is not None
 
@@ -149,7 +150,7 @@ def test_acute_red_flag_requires_documented_clinician_comment(orchestrator: Path
         orchestrator.submit_hitl_decision(
             review.review_id,
             HITLDecisionRequest(
-                clinician_name="Chris (Trainee ACP)",
+                clinician_name="Demo reviewer A",
                 decision="approve",
                 clinician_comment="",
                 advance_stage=True,
@@ -161,7 +162,7 @@ def test_acute_red_flag_requires_documented_clinician_comment(orchestrator: Path
     decided = orchestrator.submit_hitl_decision(
         review.review_id,
         HITLDecisionRequest(
-            clinician_name="Chris (Trainee ACP)",
+            clinician_name="Demo reviewer A",
             decision="approve",
             clinician_comment="MSCC pathway activated; dexamethasone started and urgent whole-spine MRI booked.",
             advance_stage=True,
@@ -173,13 +174,13 @@ def test_acute_red_flag_requires_documented_clinician_comment(orchestrator: Path
     assert decided["patient"].published_patient_update.stage == PathwayStage.REFERRAL
 
 
-def test_fds_28_day_breach_and_date_sequence_error(orchestrator: PathwayOrchestrator) -> None:
+def test_demo_wait_over_28_days_and_date_sequence_error(orchestrator: PathwayOrchestrator) -> None:
     res = orchestrator.evaluate_patient("SYN-006")
     ev = res["evaluation"]
     codes = {f.code for f in ev.flags}
 
     assert ev.requires_hitl_pause is True
-    assert "FDS_28_DAY_BREACH" in codes
+    assert "DEMO_WAIT_OVER_28_DAYS" in codes
     assert "DATE_SEQUENCE_ERROR" in codes
 
 
@@ -206,7 +207,7 @@ def test_hitl_safety_gate_blocks_autonomous_bypass(client: TestClient) -> None:
 
 
 def test_patient_view_never_leaks_unapproved_state_or_clinician_notes(client: TestClient) -> None:
-    eval_resp = client.post("/api/orchestrator/evaluate/SYN-005").json()
+    eval_resp = client.post("/api/orchestrator/evaluate/SYN-005?operating_scope=clinical_assist_research").json()
     review_id = eval_resp["review_item"]["review_id"]
 
     pv_before = client.get("/api/patients/SYN-005/patient-view").json()
@@ -220,7 +221,7 @@ def test_patient_view_never_leaks_unapproved_state_or_clinician_notes(client: Te
     decide_resp = client.post(
         f"/api/hitl/reviews/{review_id}/decide",
         json={
-            "clinician_name": "Chris (Trainee ACP)",
+            "clinician_name": "Demo reviewer A",
             "decision": "approve",
             "clinician_comment": "Acute oncology team reviewed and urgent MRI arranged.",
             "advance_stage": True,
@@ -233,14 +234,14 @@ def test_patient_view_never_leaks_unapproved_state_or_clinician_notes(client: Te
 
     pv_after = client.get("/api/patients/SYN-005/patient-view").json()
     assert pv_after["published_update"]["published"] is True
-    assert pv_after["published_update"]["approved_by"] == "Chris (Trainee ACP)"
+    assert pv_after["published_update"]["approved_by"] == "Demo reviewer A"
     assert pv_after["published_update"]["summary"] == (
         "Your specialist team has reviewed your symptoms and arranged your scan."
     )
 
 
 def test_batch_evaluation_and_api_harness_endpoint(client: TestClient) -> None:
-    batch = client.post("/api/orchestrator/evaluate-batch", json={"max_loops": 3}).json()
+    batch = client.post("/api/orchestrator/evaluate-batch", json={"max_loops": 3, "operating_scope": "clinical_assist_research"}).json()
     assert batch["total_evaluated"] == 7
     assert batch["paused_for_hitl_count"] == 5
     assert batch["ready_for_signoff_count"] == 2
@@ -256,7 +257,7 @@ def test_admin_only_scope_disables_clinical_triage_but_keeps_admin_safety_gate(
     orchestrator: PathwayOrchestrator,
 ) -> None:
     # SYN-005 (MSCC in notes, all structured triage fields complete):
-    # In admin_only (non-SaMD) scope, clinical red-flag text triage is disabled
+    # Administrative checks omit clinical red-flag text screening.
     mscc_admin = orchestrator.evaluate_patient("SYN-005", operating_scope=OperatingScope.ADMIN_ONLY)
     assert mscc_admin["evaluation"].requires_hitl_pause is False
     assert mscc_admin["evaluation"].flags == []
@@ -269,16 +270,15 @@ def test_admin_only_scope_disables_clinical_triage_but_keeps_admin_safety_gate(
     assert ambig_admin["evaluation"].requires_hitl_pause is False
     assert ambig_admin["evaluation"].uncertainty_score == 0.0
 
-    # SYN-003 (missing biopsy) and SYN-006 (28-day breach + date error):
-    # Administrative completeness & operational breach rules MUST still pause for HITL
+    # Missing biopsy and a day-29 snapshot with a date error both require review.
     missing_admin = orchestrator.evaluate_patient("SYN-003", operating_scope=OperatingScope.ADMIN_ONLY)
     assert missing_admin["evaluation"].requires_hitl_pause is True
     assert any(f.code == "MISSING_MANDATORY_FIELD" for f in missing_admin["evaluation"].flags)
 
-    breach_admin = orchestrator.evaluate_patient("SYN-006", operating_scope=OperatingScope.ADMIN_ONLY)
-    assert breach_admin["evaluation"].requires_hitl_pause is True
-    codes = {f.code for f in breach_admin["evaluation"].flags}
-    assert "FDS_28_DAY_BREACH" in codes
+    timing_review = orchestrator.evaluate_patient("SYN-006", operating_scope=OperatingScope.ADMIN_ONLY)
+    assert timing_review["evaluation"].requires_hitl_pause is True
+    codes = {f.code for f in timing_review["evaluation"].flags}
+    assert "DEMO_WAIT_OVER_28_DAYS" in codes
     assert "DATE_SEQUENCE_ERROR" in codes
 
 
@@ -301,7 +301,9 @@ def test_fhir_adapter_ingests_bundle_self_corrects_and_emits_fhir_task(client: T
     task = data["fhir_task"]
     assert task["resourceType"] == "Task"
     assert task["status"] == "on-hold"
-    assert task["priority"] == "urgent"
+    assert task["intent"] == "proposal"
+    assert "priority" not in task
+    assert "profile" not in task["meta"]
     assert task["for"]["reference"] == "Patient/SYN-FHIR-001"
     assert "Review these flagged items before finalizing." in task["businessStatus"]["text"]
 

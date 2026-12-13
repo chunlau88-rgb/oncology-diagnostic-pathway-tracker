@@ -1,53 +1,54 @@
-# Oncology Diagnostic Pathway Tracker (Level 4 Multi-Agent Prototype)
+# Oncology Diagnostic Pathway Tracker
 
-> **Strictly for synthetic test data and learning.** Do not enter real patient-identifiable information (PII) or use for live clinical decision-making.
+**Local learning prototype for synthetic cases only.** Anyone with access to the running service can reach staff functions. Use invented cases and reviewer details throughout, including imports, comments and patient updates. A submission made through the demo is not a verified clinician decision. [Prototype API](app/main.py)
 
-## Overview
+## What the tracker demonstrates
 
-A local Level 4 multi-agent prototype modelling a synthetic **NHS 28-day Faster Diagnosis Standard (FDS)** oncology pathway across five stages:
+A pathway coordinator can follow a fictional referral through triage, investigations, multidisciplinary team (MDT) review and discussion of the outcome. The tracker checks required fields, reconciles simulated reports, and asks a reviewer to approve, hold or reject progression. Publishing the reviewed stage to the simulated patient view requires a separate choice.
 
-1. Urgent Referral Received (Target Day 3)
-2. Clinical Triage & Safety Screen (Target Day 5)
-3. Diagnostic Imaging & Tissue Sampling (Target Day 14)
-4. Multidisciplinary Team (MDT) Review (Target Day 21)
-5. Diagnosis Communicated & Plan Agreed (Target Day 28)
+The intermediate milestones at days 3, 5, 14 and 21 are examples chosen for this demo. For an ordinary urgent suspected-cancer referral in England, receipt by the first seeing provider is day zero. The Faster Diagnosis Standard measures whether the patient was told of a cancer diagnosis or that cancer was ruled out within 28 days. Day 28 is within the standard. The demo shows the wait at the supplied scenario snapshot. A recorded communication date stops that example clock. If the case is marked complete without a usable communication date, its timing is unknown. National exceptions and adjustments are outside the calculation. The Trust's cancer waiting times system is the authoritative record. [NHS England cancer waiting times guidance, sections 1.1 and 2](https://www.england.nhs.uk/long-read/national-cancer-waiting-times-monitoring-dataset-guidance/)
 
-## Level 4 Architecture
+## Run locally
 
-| Module | Role |
-|---|---|
-| `app/agents/data_checker.py` | Inspects stage completeness and reconciles verified unlinked results from simulated secondary hospital feeds (PACS/LIMS). Never invents missing values. |
-| `app/agents/deterministic_validator.py` | **Hard safety floor** — deterministic rules checking mandatory fields, impossible date orders, ECOG range, clinical contradictions, 28-day FDS breaches, and acute oncology red flags (e.g. suspected MSCC, neutropenic sepsis, SVC obstruction). |
-| `app/agents/ai_reviewer.py` | Pluggable AI reviewer (`AIReviewerBase`) with a local v1 implementation (`SimulatedClinicalAIReviewer`) that flags ambiguous/hedged notes and drafts calm plain-English patient summaries. **Cannot clear or downgrade deterministic flags.** |
-| `app/agents/conductor.py` | Runs the bounded self-evaluating validation loop (max 3 passes by default): checks, self-corrects verified feed gaps, re-evaluates, and escalates unresolved/flagged/uncertain cases to HITL pause. |
-| `app/agents/orchestrator.py` | Enforces the **HITL Pause & Sign-Off Gate**, blocks autonomous advancement, requires a written clinician safety comment on critical red flags, separates internal stage progression from patient-facing publication, and writes an immutable audit log. |
-| `app/synthetic_data.py` | Seven strictly synthetic clinical validation scenarios (`SYN-001` to `SYN-007`). |
-
-## How to Run Locally
+From the project directory with its Python environment installed, start the service and open [the local tracker](http://127.0.0.1:8000).
 
 ```bash
-# 1. Start the local web server
-.venv/bin/uvicorn app.main:app --reload --port 8000
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Then open **http://127.0.0.1:8000** in your browser.
+The default is `admin_only`. To make clinical research checks available for custom synthetic cases, start the local server with `TRACKER_ENABLE_RESEARCH=1` in its environment, then select `clinical_assist_research` for that evaluation. The built-in seven-case harness uses its own temporary research database and can run with the default server setting.
 
-## How to Run the Automated Clinical Validation Test Harness
+### Run locally with MedGemma 2 via Ollama
+
+To use your local `medgemma2:latest` model served by Ollama for `clinical_assist_research` reviews and the seven-case validation harness:
+
+```bash
+TRACKER_ENABLE_RESEARCH=1 AI_REVIEWER_MODE=ollama OLLAMA_MODEL=medgemma2:latest \
+  .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Optional environment variables: `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434`), `OLLAMA_TIMEOUT_SECONDS` (default `60`), and `OLLAMA_THINK` (default `false` for faster structured JSON responses; set `true` to enable MedGemma 2 thinking tokens). In `admin_only` mode, Ollama is never called. If Ollama is unreachable, the reviewer fails safely (`AI_REVIEWER_UNAVAILABLE`) and pauses the case for clinician review. Deterministic safety flags can never be cleared by the model.
+
+Run the automated synthetic checks with the following command.
 
 ```bash
 .venv/bin/pytest -v
 ```
 
-## NHS Governance & Interoperability Artefacts
+## Components and test inputs
 
-- **MHRA Intended Purpose & Scope Boundary**: `docs/mhra_scope_boundary.md` (paired with the live `admin_only` vs `clinical_assist_research` scope switch in the API and UI).
-- **DCB0129 / DCB0160 Starter Hazard Log**: `docs/clinical_safety_hazard_log.md` (maps prototype controls to clinical hazards and lists remaining Trust CSO / DTAC / DPIA prerequisites).
-- **HL7 FHIR R4 (UK Core) / FDP Adapter**: `app/adapters/fhir_adapter.py` with endpoints `GET /api/adapters/fhir/sample-bundle` and `POST /api/adapters/fhir/ingest-and-evaluate` (includes a synthetic-only PII guard and emits outbound FHIR R4 `Task` worklist items).
-- **Synthetic CSV Import with PII Guard**: `app/adapters/csv_adapter.py` and the **Import Data (CSV / FHIR)** tab in the web UI (includes downloadable synthetic CSV template at `GET /api/import/csv-template` and automatic rejection of PII headers/cells).
-- **NHS Copilot Studio & App Dev Blueprint**: `docs/nhs_copilot_studio_blueprint.md` (1-to-1 handover guide mapping this prototype to Copilot Studio, Power Automate async Teams Approvals, and Trust Azure hosting).
+| Component | What it does |
+|---|---|
+| [Data checker](app/agents/data_checker.py) and [validator](app/agents/deterministic_validator.py) | Check configured fields, dates and simulated secondary-source updates. |
+| [Local reviewer](app/agents/ai_reviewer.py) and [conductor](app/agents/conductor.py) | Prepare template updates and run a bounded series of checks. The additional note-screening rules belong to the synthetic clinical research mode. The supplied reviewer runs locally. |
+| [Orchestrator](app/agents/orchestrator.py) and [database](app/database.py) | Record reviews and decisions, control stage progression and publication, and store a local, resettable event history. |
+| [Synthetic scenarios](app/synthetic_data.py) | Provide seven invented cases for the research test harness. Their results describe software behaviour on these examples. |
+| [CSV importer](app/adapters/csv_adapter.py) and [FHIR adapter](app/adapters/fhir_adapter.py) | Accept synthetic examples. Download a CSV from `GET /api/import/csv-template` or a sample Bundle from `GET /api/adapters/fhir/sample-bundle`. Import checks can miss identifying information. NHS interface and UK Core profile conformance are unverified. |
 
-## Plugging in a Live LLM Later
+## NHS England governance review
 
-1. Copy `.env.example` to `.env` (already ignored by `.gitignore`) and add your API key.
-2. Subclass `AIReviewerBase` in `app/agents/ai_reviewer.py` and pass it into `PathwayConductor(ai_reviewer=...)`.
-3. The Conductor guarantees that even a live LLM can only *add* flags or uncertainty — it can never override `DeterministicValidatorAgent`.
+The important gaps are staff identity and permissions, an accountable clinical safety case, and assurance for the intended workflow. The following reviews describe the evidence needed for any proposal involving NHS systems or patients.
+
+- [Intended purpose and MHRA assessment](docs/mhra_scope_boundary.md) covers the administrative default and the clinical research features.
+- [Clinical safety hazard log and outstanding decisions](docs/clinical_safety_hazard_log.md) assigns actions for the developer, Trust clinical safety officer, cancer services, information governance and procurement.
+- [Copilot Studio design proposal](docs/nhs_copilot_studio_blueprint.md) identifies further risks from Teams approvals, connector access and patient messages. The working demo has no NHS or Copilot integration.

@@ -138,11 +138,11 @@ def build_synthetic_cohort() -> list[SyntheticPatient]:
             ),
             published_patient_update=_initial_patient_view(PathwayStage.REFERRAL),
         ),
-        # Scenario 6: 28-day FDS breach + impossible date sequence
+        # Scenario 6: Open snapshot over 28 days and an impossible date sequence
         SyntheticPatient(
             patient_id="SYN-006",
-            case_label="Case F — 28-Day FDS Breach & Date Sequence Error",
-            scenario_tag="fds_breach_and_date_error",
+            case_label="Case F — Waiting-Time Snapshot Over 28 Days & Date Error",
+            scenario_tag="waiting_time_and_date_error",
             suspected_tumour_stream="Urology (Suspected)",
             referral_date="2026-11-13",
             days_on_pathway=29,
@@ -154,7 +154,7 @@ def build_synthetic_cohort() -> list[SyntheticPatient]:
                 "quorate_mdt_confirmed": True,
                 "treatment_intent_or_next_step": "Clinic discussion",
             },
-            clinician_notes="Delayed transfer of external scans caused 28-day FDS breach.",
+            clinician_notes="External scans transferred late. Pathway team to confirm the recorded dates.",
             published_patient_update=_initial_patient_view(PathwayStage.INVESTIGATIONS),
         ),
         # Scenario 7: Partial self-correction (1 field fixed, 1 genuinely missing -> bounded pause)
@@ -226,11 +226,11 @@ VALIDATION_SCENARIO_EXPECTATIONS: list[dict[str, object]] = [
     },
     {
         "patient_id": "SYN-006",
-        "title": "28-Day FDS Breach & Date Error",
+        "title": "Open Snapshot Over 28 Days & Date Error",
         "expected_passes": 1,
         "expected_paused": True,
         "expected_self_corrected": [],
-        "clinical_verification_goal": "Verify deterministic rules catch both 28-day breach and MDT date preceding referral date.",
+        "clinical_verification_goal": "Check the administrative day-29 reminder and the MDT date preceding referral.",
     },
     {
         "patient_id": "SYN-007",

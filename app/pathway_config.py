@@ -10,7 +10,7 @@ from app.models import PathwayStage
 class StageSpecification:
     stage: PathwayStage
     display_name: str
-    target_day: int  # Target day within the NHS 28-day Faster Diagnosis Standard
+    target_day: int  # Illustrative milestone in the local synthetic pathway
     mandatory_fields: tuple[str, ...]
     field_labels: dict[str, str]
     next_stage: Optional[PathwayStage]
@@ -26,10 +26,6 @@ PATHWAY_ORDER: tuple[PathwayStage, ...] = (
     PathwayStage.MDT,
     PathwayStage.DIAGNOSIS_AND_PLAN,
 )
-
-# Synthetic NHS 28-day Faster Diagnosis Standard (FDS) milestone model
-FDS_TARGET_DAYS = 28
-FDS_WARNING_DAYS = 21  # Amber breach warning threshold
 
 STAGE_SPECS: dict[PathwayStage, StageSpecification] = {
     PathwayStage.REFERRAL: StageSpecification(
@@ -80,14 +76,12 @@ STAGE_SPECS: dict[PathwayStage, StageSpecification] = {
             "red_flag_screen_completed": "Acute oncology red-flag screen",
         },
         next_stage=PathwayStage.INVESTIGATIONS,
-        patient_safe_label="Initial Clinical Review Complete",
+        patient_safe_label="Initial clinical review",
         patient_safe_summary=(
-            "A specialist clinician has reviewed your referral and arranged "
-            "the tests needed to investigate your symptoms."
+            "Your referral is with the specialist team for review."
         ),
         patient_safe_next_step=(
-            "You will be contacted with appointment details for your scans "
-            "or tests."
+            "Your team will let you know which appointments or tests you need."
         ),
     ),
     PathwayStage.INVESTIGATIONS: StageSpecification(
@@ -113,8 +107,7 @@ STAGE_SPECS: dict[PathwayStage, StageSpecification] = {
             "by the specialist reporting teams."
         ),
         patient_safe_next_step=(
-            "Once all results are ready, your case will be reviewed by a "
-            "multidisciplinary team of specialists."
+            "Your team will let you know when there is an update about your tests."
         ),
     ),
     PathwayStage.MDT: StageSpecification(
@@ -134,14 +127,12 @@ STAGE_SPECS: dict[PathwayStage, StageSpecification] = {
             "treatment_intent_or_next_step": "Agreed next clinical step",
         },
         next_stage=PathwayStage.DIAGNOSIS_AND_PLAN,
-        patient_safe_label="Specialist Team Review Complete",
+        patient_safe_label="Specialist team review",
         patient_safe_summary=(
-            "Your test results have been reviewed together by the specialist "
-            "multidisciplinary team."
+            "Your case is at the specialist team review stage."
         ),
         patient_safe_next_step=(
-            "Your clinician will arrange an appointment to discuss the "
-            "findings and next steps with you clearly."
+            "Your clinical team will let you know the outcome of the review."
         ),
     ),
     PathwayStage.DIAGNOSIS_AND_PLAN: StageSpecification(
@@ -161,14 +152,13 @@ STAGE_SPECS: dict[PathwayStage, StageSpecification] = {
             "management_plan_documented": "Management plan documented",
         },
         next_stage=None,
-        patient_safe_label="Results Discussed & Care Plan Agreed",
+        patient_safe_label="Results and next steps",
         patient_safe_summary=(
-            "Your specialist team has discussed your results with you and "
-            "documented your agreed next steps."
+            "Your specialist team is responsible for discussing your results "
+            "and next steps with you."
         ),
         patient_safe_next_step=(
-            "Please contact your Clinical Nurse Specialist or clinic team if "
-            "you have any questions about your plan."
+            "You can contact your clinic team if you have questions about your results or appointments."
         ),
     ),
 }

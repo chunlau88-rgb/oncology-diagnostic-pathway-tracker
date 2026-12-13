@@ -1,20 +1,27 @@
 from __future__ import annotations
 
+import csv
+import os
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.adapters.csv_adapter import build_sample_csv_template, parse_synthetic_csv
 from app.adapters.fhir_adapter import (
+    FhirInputError,
     build_sample_fhir_bundle,
     fhir_bundle_to_synthetic_patient,
     synthetic_patient_to_fhir_task,
 )
+from app.agents.ai_reviewer import AIReviewerBase, build_ai_reviewer
+from app.agents.conductor import PathwayConductor
 from app.agents.orchestrator import PathwayOrchestrator, SafetyGateBlockedError
-from app.database import TrackerDatabase
+from app.database import DuplicateImportError, TrackerDatabase
 from app.models import (
     BatchEvaluateRequest,
     CSVImportRequest,
@@ -22,7 +29,8 @@ from app.models import (
     HITLStatus,
     OperatingScope,
 )
-from app.pathway_config import FDS_TARGET_DAYS, PATHWAY_ORDER, STAGE_SPECS
+from app.pathway_config import PATHWAY_ORDER, STAGE_SPECS
+from app.waiting_time import DEMO_REVIEW_DAYS
 from app.synthetic_data import (
     VALIDATION_SCENARIO_EXPECTATIONS,
     build_synthetic_cohort,
@@ -31,26 +39,63 @@ from app.synthetic_data import (
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
+def create_app(
+    db_path: str | Path = "data/tracker.db",
+    *,
+    enable_research: bool | None = None,
+    ai_reviewer_mode: str | None = None,
+    ai_reviewer: AIReviewerBase | None = None,
+) -> FastAPI:
+    if enable_research is None:
+        enable_research = os.environ.get("TRACKER_ENABLE_RESEARCH") == "1"
+
+    resolved_reviewer = ai_reviewer or build_ai_reviewer(mode=ai_reviewer_mode)
+    resolved_mode = (
+        ai_reviewer_mode
+        if ai_reviewer_mode is not None
+        else (
+            "ollama"
+            if hasattr(resolved_reviewer, "check_health")
+            else (
+                os.environ.get("AI_REVIEWER_MODE", "simulated").strip().lower()
+                if ai_reviewer is None
+                else "custom"
+            )
+        )
+    )
+
+    db: TrackerDatabase
+    orchestrator: PathwayOrchestrator
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        nonlocal db, orchestrator
+        with closing(TrackerDatabase(db_path=db_path)) as db:
+            conductor = PathwayConductor(ai_reviewer=resolved_reviewer)
+            orchestrator = PathwayOrchestrator(db=db, conductor=conductor)
+            with db.transaction():
+                if not db.list_patients():
+                    for patient in build_synthetic_cohort():
+                        db.save_patient(patient)
+            app.state.db = db
+            app.state.orchestrator = orchestrator
+            yield
+
     app = FastAPI(
         title="Oncology Diagnostic Pathway Tracker (Level 4 Multi-Agent Prototype)",
         description="Synthetic-data prototype with self-evaluating validation loops and HITL clinical safety gate.",
         version="0.1.0",
+        lifespan=lifespan,
     )
 
-    db = TrackerDatabase(db_path=db_path)
-    orchestrator = PathwayOrchestrator(db=db)
+    def check_scope(scope: OperatingScope) -> None:
+        if scope == OperatingScope.CLINICAL_ASSIST_RESEARCH and not enable_research:
+            raise HTTPException(status_code=403, detail="Clinical research checks are disabled on this server.")
 
-    def seed_if_empty() -> None:
-        if not db.list_patients():
-            for p in build_synthetic_cohort():
-                db.save_patient(p)
-
-    seed_if_empty()
-
-    # Expose internals on app.state for clean testability
-    app.state.db = db
-    app.state.orchestrator = orchestrator
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, error):
+        # Validation errors may contain the entire submitted text.
+        return JSONResponse(status_code=422, content={"detail": "Invalid request. Check the fields and use synthetic data only."})
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -62,7 +107,12 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
     @app.get("/api/config")
     def get_config() -> dict[str, Any]:
         return {
-            "fds_target_days": FDS_TARGET_DAYS,
+            "research_enabled": enable_research,
+            "ai_reviewer_mode": resolved_mode,
+            "ai_reviewer_name": resolved_reviewer.name,
+            "ollama_model": getattr(resolved_reviewer, "model", None),
+            "fds_target_days": DEMO_REVIEW_DAYS,  # Retained for existing API callers.
+            "waiting_time_basis": "Unadjusted synthetic snapshots and illustrative local milestones.",
             "pathway_order": [s.value for s in PATHWAY_ORDER],
             "stages": {
                 s.value: {
@@ -80,6 +130,22 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
                 for s in PATHWAY_ORDER
             },
             "validation_scenarios": VALIDATION_SCENARIO_EXPECTATIONS,
+        }
+
+    @app.get("/api/ai-reviewer/status")
+    def get_ai_reviewer_status() -> dict[str, Any]:
+        if hasattr(resolved_reviewer, "check_health"):
+            health = resolved_reviewer.check_health()  # type: ignore[attr-defined]
+            return {
+                "mode": resolved_mode,
+                "name": resolved_reviewer.name,
+                **health,
+            }
+        return {
+            "mode": resolved_mode,
+            "name": resolved_reviewer.name,
+            "reachable": True,
+            "model_available": True,
         }
 
     @app.get("/api/patients")
@@ -109,6 +175,8 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
             raise HTTPException(status_code=404, detail="Synthetic patient not found.")
 
         published = patient.published_patient_update
+        if published and not published.published:
+            published = None
         published_stage = published.stage if published else None
         stage_index = (
             PATHWAY_ORDER.index(published_stage)
@@ -135,7 +203,6 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
 
         return {
             "patient_id": patient.patient_id,
-            "pathway_stream": patient.suspected_tumour_stream,
             "published_update": published.model_dump() if published else None,
             "milestones": milestones,
             "notice": (
@@ -148,14 +215,17 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
     def evaluate_single(
         patient_id: str,
         max_loops: int = 3,
-        operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH,
+        operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY,
     ) -> dict[str, Any]:
+        check_scope(operating_scope)
         try:
             result = orchestrator.evaluate_patient(
                 patient_id, max_loops=max_loops, operating_scope=operating_scope
             )
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise HTTPException(status_code=404, detail="Synthetic case not found.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         ev = result["evaluation"]
         review = result["review_item"]
@@ -175,6 +245,7 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
     @app.post("/api/orchestrator/evaluate-batch")
     def evaluate_batch(req: BatchEvaluateRequest | None = None) -> dict[str, Any]:
         payload = req or BatchEvaluateRequest()
+        check_scope(payload.operating_scope)
         try:
             return orchestrator.evaluate_batch(
                 patient_ids=payload.patient_ids,
@@ -182,7 +253,9 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
                 operating_scope=payload.operating_scope,
             )
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise HTTPException(status_code=404, detail="Synthetic case not found.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/import/csv-template")
     def download_csv_template() -> PlainTextResponse:
@@ -196,24 +269,28 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
 
     @app.post("/api/import/csv")
     def import_synthetic_csv(req: CSVImportRequest) -> dict[str, Any]:
-        """Parse and import synthetic CSV rows with strict PII guard, then optionally evaluate."""
+        """Check a batch of invented cases and optionally evaluate them during import."""
+        check_scope(req.operating_scope)
         try:
             imported_patients = parse_synthetic_csv(req.csv_text)
+        except csv.Error as exc:
+            raise HTTPException(status_code=400, detail="Malformed CSV. Check the demo template.") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        imported_ids: list[str] = []
-        for p in imported_patients:
-            db.save_patient(p)
-            imported_ids.append(p.patient_id)
-
+        imported_ids = [p.patient_id for p in imported_patients]
         batch_summary = None
-        if req.auto_evaluate:
-            batch_summary = orchestrator.evaluate_batch(
-                patient_ids=imported_ids,
-                max_loops=req.max_loops,
-                operating_scope=req.operating_scope,
-            )
+        try:
+            with db.transaction():
+                db.import_patients(imported_patients)
+                if req.auto_evaluate:
+                    batch_summary = orchestrator.evaluate_batch(
+                        patient_ids=imported_ids,
+                        max_loops=req.max_loops,
+                        operating_scope=req.operating_scope,
+                    )
+        except DuplicateImportError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         return {
             "imported_count": len(imported_ids),
@@ -234,18 +311,25 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
         max_loops: int = 3,
     ) -> dict[str, Any]:
         """Ingest a synthetic HL7 FHIR R4 Bundle, run Level 4 validation, and emit a FHIR Task."""
+        check_scope(operating_scope)
         try:
             patient = fhir_bundle_to_synthetic_patient(bundle)
-        except ValueError as exc:
+        except FhirInputError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (TypeError, AttributeError, ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail="Malformed FHIR field. Check the demo bundle.") from exc
 
-        db.save_patient(patient)
-        result = orchestrator.evaluate_patient(
-            patient.patient_id, max_loops=max_loops, operating_scope=operating_scope
-        )
-        ev = result["evaluation"]
-        review = result["review_item"]
-        fhir_task = synthetic_patient_to_fhir_task(result["patient"], review)
+        try:
+            with db.transaction():
+                db.import_patients([patient])
+                result = orchestrator.evaluate_patient(
+                    patient.patient_id, max_loops=max_loops, operating_scope=operating_scope
+                )
+                ev = result["evaluation"]
+                review = result["review_item"]
+                fhir_task = synthetic_patient_to_fhir_task(result["patient"], review)
+        except DuplicateImportError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {
             "operating_scope": operating_scope.value,
             "patient": result["patient"].model_dump(),
@@ -284,6 +368,10 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
         review_id: str, request: HITLDecisionRequest
     ) -> dict[str, Any]:
         try:
+            if request.decision == "approve":
+                review = db.get_review(review_id)
+                if review:
+                    check_scope(review.operating_scope)
             result = orchestrator.submit_hitl_decision(review_id, request)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -301,9 +389,10 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
 
     @app.post("/api/harness/reset")
     def reset_synthetic_data() -> dict[str, Any]:
-        db.clear_all()
-        for p in build_synthetic_cohort():
-            db.save_patient(p)
+        with db.transaction():
+            db.clear_all()
+            for p in build_synthetic_cohort():
+                db.save_patient(p)
         return {
             "status": "reset_complete",
             "synthetic_cases_loaded": len(db.list_patients()),
@@ -311,17 +400,20 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
 
     @app.post("/api/harness/run-all")
     def run_validation_harness() -> dict[str, Any]:
-        """Reset synthetic scenarios, run all Level 4 loops, and verify safety invariants."""
-        db.clear_all()
-        for p in build_synthetic_cohort():
-            db.save_patient(p)
+        """Exercise research checks only on the bundled synthetic examples."""
+        with closing(TrackerDatabase(":memory:")) as demo_db:
+            for patient in build_synthetic_cohort():
+                demo_db.save_patient(patient)
+            demo_conductor = PathwayConductor(ai_reviewer=resolved_reviewer)
+            return run_demo_cases(PathwayOrchestrator(demo_db, conductor=demo_conductor))
 
+    def run_demo_cases(demo: PathwayOrchestrator) -> dict[str, Any]:
         scenario_results: list[dict[str, Any]] = []
         all_passed = True
 
         for exp in VALIDATION_SCENARIO_EXPECTATIONS:
             pid = str(exp["patient_id"])
-            res = orchestrator.evaluate_patient(pid, max_loops=3)
+            res = demo.evaluate_patient(pid, max_loops=3, operating_scope=OperatingScope.CLINICAL_ASSIST_RESEARCH)
             ev = res["evaluation"]
             assert ev is not None
 
@@ -337,7 +429,7 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
             # Verify HITL bypass gate blocks autonomous progression on every case
             bypass_blocked = False
             try:
-                orchestrator.attempt_direct_advance(pid)
+                demo.attempt_direct_advance(pid)
             except SafetyGateBlockedError:
                 bypass_blocked = True
             checks["bypass_gate_blocked"] = bypass_blocked
@@ -371,6 +463,7 @@ def create_app(db_path: str | Path = "data/tracker.db") -> FastAPI:
 
         return {
             "all_passed": all_passed,
+            "ai_reviewer_name": resolved_reviewer.name,
             "total_scenarios": len(scenario_results),
             "passed_count": sum(1 for r in scenario_results if r["passed"]),
             "scenarios": scenario_results,

@@ -1,10 +1,47 @@
 const state = {
   config: null,
+  reviewerStatus: null,
   patients: [],
   selectedPatientId: null,
   selectedDetail: null,
   audit: [],
 };
+
+async function withBusy(btn, busyLabel, fn) {
+  if (!btn) return fn();
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = busyLabel;
+  try {
+    return await fn();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
+function renderReviewerBadge() {
+  const el = document.getElementById("ai-reviewer-badge");
+  if (!el || !state.config) return;
+  const st = state.reviewerStatus;
+  el.classList.remove("ok", "warn");
+
+  if (state.config.ai_reviewer_mode === "ollama") {
+    const model = state.config.ollama_model || "medgemma2:latest";
+    if (st && st.reachable && st.model_available) {
+      el.classList.add("ok");
+      el.textContent = `Local Model: ${model} (Ollama ready)`;
+    } else if (st && st.reachable && !st.model_available) {
+      el.classList.add("warn");
+      el.textContent = `Ollama: ${model} not installed`;
+    } else {
+      el.classList.add("warn");
+      el.textContent = `Ollama unreachable (${model} — fail-safe HITL)`;
+    }
+  } else {
+    el.textContent = `AI Reviewer: ${state.config.ai_reviewer_name || "Simulated"}`;
+  }
+}
 
 async function api(url, options = {}) {
   const res = await fetch(url, {
@@ -63,6 +100,10 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 // --- Data loading ---
 async function init() {
   state.config = await api("/api/config");
+  state.reviewerStatus = await api("/api/ai-reviewer/status").catch(() => null);
+  renderReviewerBadge();
+  document.querySelector('#operating-scope-select option[value="clinical_assist_research"]').disabled =
+    !state.config.research_enabled;
   await refreshAll();
   renderHarnessInitial();
 }
@@ -83,27 +124,33 @@ async function refreshAll() {
   }
 }
 
+function waitingTimeLabel(wait) {
+  if (wait.status === "unknown") return "Waiting time unknown";
+  if (wait.status === "communicated") return `Outcome recorded at day ${wait.days}`;
+  return `Open snapshot at day ${wait.days}`;
+}
+
 function renderMetrics() {
   const total = state.patients.length;
   const paused = state.patients.filter((p) => p.workflow_status === "paused_for_hitl").length;
   const ready = state.patients.filter((p) => p.workflow_status === "ready_to_advance").length;
-  const breachRisk = state.patients.filter((p) => p.days_on_pathway >= 21).length;
+  const onWatch = state.patients.filter((p) => ["watch", "over_28_days"].includes(p.waiting_time.status)).length;
 
   document.getElementById("clinician-metrics").innerHTML = `
     <div class="metric-chip"><strong>${total}</strong> Synthetic Cases</div>
     <div class="metric-chip"><strong>${paused}</strong> Paused for HITL</div>
     <div class="metric-chip"><strong>${ready}</strong> Ready for Sign-Off</div>
-    <div class="metric-chip"><strong>${breachRisk}</strong> Day 21+ FDS Watch</div>
+    <div class="metric-chip"><strong>${onWatch}</strong> Open snapshots at day 21+</div>
   `;
 
   const banner = document.getElementById("hitl-global-banner");
   if (paused > 0) {
     banner.classList.remove("hidden", "ok");
-    banner.textContent = `HITL Safety Gate Active: ${paused} case(s) paused with clinical safety flags or uncertainty. Review these flagged items before finalizing.`;
+    banner.textContent = `${paused} case(s) paused for review. Open each case to see the checks that raised a flag.`;
   } else if (ready > 0) {
     banner.classList.remove("hidden");
     banner.classList.add("ok");
-    banner.textContent = `No paused red flags. ${ready} clean case(s) awaiting explicit clinician sign-off before advancing or updating Patient View.`;
+    banner.textContent = `${ready} case(s) awaiting sign-off after checks in their selected mode.`;
   } else {
     banner.classList.add("hidden");
   }
@@ -118,7 +165,7 @@ function renderPatientList() {
       const stageName = state.config.stages[p.current_stage]?.display_name || p.current_stage;
       const isSelected = p.patient_id === state.selectedPatientId;
       const flagsCount = (p.last_flags || []).length;
-      const dayBadge = p.days_on_pathway > 28 ? "badge-high_risk" : p.days_on_pathway >= 21 ? "badge-warning" : "badge-info";
+      const dayBadge = ["watch", "over_28_days", "unknown"].includes(p.waiting_time.status) ? "badge-warning" : "badge-info";
       return `
         <div class="patient-card-item ${isSelected ? "selected" : ""}" data-id="${escapeHtml(p.patient_id)}">
           <div class="card-top">
@@ -128,7 +175,7 @@ function renderPatientList() {
           <div style="font-size:0.86rem; font-weight:600; margin-bottom:4px;">${escapeHtml(p.case_label)}</div>
           <div class="muted">${escapeHtml(stageName)}</div>
           <div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
-            <span class="badge ${dayBadge}">Day ${p.days_on_pathway} / 28</span>
+            <span class="badge ${dayBadge}">${waitingTimeLabel(p.waiting_time)}</span>
             ${flagsCount > 0 ? `<span class="badge badge-high_risk">${flagsCount} flag(s)</span>` : ""}
           </div>
         </div>
@@ -231,7 +278,7 @@ function renderCaseInspector() {
   let hitlHtml = "";
   if (review) {
     const isPaused = p.workflow_status === "paused_for_hitl";
-    const hasCritical = (review.flags || []).some((f) => f.severity === "critical_red_flag");
+    const needsReason = (review.flags || []).some((f) => ["high_risk", "critical_red_flag"].includes(f.severity));
     const missingFields = (review.flags || [])
       .filter((f) => f.code === "MISSING_MANDATORY_FIELD" && f.field_name)
       .map((f) => f.field_name);
@@ -240,7 +287,7 @@ function renderCaseInspector() {
       .map(
         (fieldKey) => `
         <div class="form-row">
-          <label>Optional: Enter missing value for <code>${escapeHtml(fieldKey)}</code></label>
+          <label>Choose Hold to save a correction for <code>${escapeHtml(fieldKey)}</code></label>
           <input type="text" class="resolve-field-input" data-field="${escapeHtml(fieldKey)}" placeholder="e.g. Confirmed / Completed" />
         </div>
       `
@@ -256,22 +303,22 @@ function renderCaseInspector() {
         <p style="margin:0 0 10px; font-weight:600;">${escapeHtml(review.prompt_message)}</p>
         <p class="muted" style="margin:0 0 12px;">
           Passes run: <strong>${review.loop_passes_run}</strong> &middot;
-          AI uncertainty score: <strong>${Number(review.uncertainty_score).toFixed(2)}</strong> &middot;
+          Review mode: <strong>${review.operating_scope === "admin_only" ? "Administrative checks (clinical screening off)" : "Synthetic research checks"}</strong> &middot;
           Proposed next stage: <strong>${review.proposed_next_stage ? escapeHtml(state.config.stages[review.proposed_next_stage].display_name) : "Complete Pathway"}</strong>
         </p>
 
         <div class="form-row">
-          <label for="hitl-clinician-name">Reviewing Clinician Name</label>
-          <input type="text" id="hitl-clinician-name" value="Chris (Trainee ACP)" />
+          <label for="hitl-clinician-name">Synthetic reviewer alias</label>
+          <input type="text" id="hitl-clinician-name" placeholder="e.g. Demo reviewer A" />
         </div>
 
         ${resolveInputsHtml}
 
         <div class="form-row">
           <label for="hitl-comment">
-            Clinician Review Comment ${hasCritical ? '<strong style="color:#a61b1b;">(MANDATORY — Critical Red Flag Present)</strong>' : "(Optional)"}
+            Clinician Review Comment ${needsReason ? '<strong style="color:#a61b1b;">(Required for approval)</strong>' : "(Optional)"}
           </label>
-          <textarea id="hitl-comment" rows="2" placeholder="${hasCritical ? "Document acute oncology safety action taken (e.g. MSCC protocol initiated, MRI & oncology reg contacted)..." : "Record clinical rationale or follow-up plan..."}"></textarea>
+          <textarea id="hitl-comment" rows="2" placeholder="${needsReason ? "Record the reason for approval and any action taken in this synthetic case." : "Record clinical rationale or follow-up plan..."}"></textarea>
         </div>
 
         <label class="checkbox-row">
@@ -280,13 +327,13 @@ function renderCaseInspector() {
         </label>
 
         <label class="checkbox-row">
-          <input type="checkbox" id="hitl-publish-patient" ${isPaused ? "" : "checked"} />
+          <input type="checkbox" id="hitl-publish-patient" />
           <span><strong>Publish plain-English update to Patient View</strong> (separate release gate)</span>
         </label>
 
         <div class="patient-preview-box">
           <div style="font-size:0.8rem; font-weight:700; color:#003087; margin-bottom:6px;">
-            Patient View Preview (only visible to patient if ticked above):
+            Draft update for the reviewed stage
           </div>
           <div class="form-row">
             <label for="hitl-patient-summary">Plain-English Summary</label>
@@ -315,7 +362,7 @@ function renderCaseInspector() {
         <div class="muted">
           Tumour stream: <strong>${escapeHtml(p.suspected_tumour_stream)}</strong> &middot;
           Referral: <strong>${escapeHtml(p.referral_date)}</strong> &middot;
-          Pathway Day: <strong>${p.days_on_pathway} / 28</strong>
+          <strong>${waitingTimeLabel(p.waiting_time)}</strong>
         </div>
       </div>
       <div style="display:flex; gap:8px;">
@@ -328,7 +375,7 @@ function renderCaseInspector() {
     <h3>Mandatory Stage Data (${escapeHtml(stageSpec.display_name)})</h3>
     <div class="kv-grid">${fieldsHtml}</div>
 
-    <h3>Clinician Notes (Internal Only &mdash; Never Shown in Patient View)</h3>
+    <h3>Internal notes</h3>
     <div class="notes-box">${escapeHtml(p.clinician_notes || "No notes recorded.")}</div>
 
     <h3>Validation Flags (Deterministic Safety Floor + AI Reviewer)</h3>
@@ -341,18 +388,25 @@ function renderCaseInspector() {
   `;
 
   // Wire buttons
-  document.getElementById("btn-eval-single").addEventListener("click", async () => {
-    try {
-      const scope = document.getElementById("operating-scope-select").value;
-      const res = await api(
-        `/api/orchestrator/evaluate/${encodeURIComponent(p.patient_id)}?operating_scope=${encodeURIComponent(scope)}`,
-        { method: "POST" }
-      );
-      showToast(`[${scope}] ${res.summary.prompt_message}`, res.summary.requires_hitl_pause);
-      await refreshAll();
-    } catch (err) {
-      showToast(err.message, true);
-    }
+  const evalSingleBtn = document.getElementById("btn-eval-single");
+  evalSingleBtn.addEventListener("click", async () => {
+    const scope = document.getElementById("operating-scope-select").value;
+    const busyText =
+      scope === "clinical_assist_research" && state.config?.ai_reviewer_mode === "ollama"
+        ? `Reviewing with ${state.config.ollama_model || "MedGemma 2"}…`
+        : "Running…";
+    await withBusy(evalSingleBtn, busyText, async () => {
+      try {
+        const res = await api(
+          `/api/orchestrator/evaluate/${encodeURIComponent(p.patient_id)}?operating_scope=${encodeURIComponent(scope)}`,
+          { method: "POST" }
+        );
+        showToast(`[${scope}] ${res.summary.prompt_message}`, res.summary.requires_hitl_pause);
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
   });
 
   if (review) {
@@ -439,7 +493,7 @@ function renderPatientSelector() {
   sel.innerHTML = state.patients
     .map(
       (p) =>
-        `<option value="${escapeHtml(p.patient_id)}">${escapeHtml(p.patient_id)} — ${escapeHtml(p.case_label)}</option>`
+        `<option value="${escapeHtml(p.patient_id)}">${escapeHtml(p.patient_id)}</option>`
     )
     .join("");
   if (current) sel.value = current;
@@ -449,8 +503,10 @@ async function loadPatientSafeView() {
   const sel = document.getElementById("patient-view-select");
   const pid = sel.value;
   if (!pid) return;
-  const data = await api(`/api/patients/${encodeURIComponent(pid)}/patient-view`);
   const card = document.getElementById("patient-view-card");
+  card.textContent = "Loading approved update…";
+  const data = await api(`/api/patients/${encodeURIComponent(pid)}/patient-view`);
+  if (sel.value !== pid) return;
   const pub = data.published_update;
 
   const milestonesHtml = data.milestones
@@ -472,9 +528,9 @@ async function loadPatientSafeView() {
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
       <div>
         <h2 style="margin:0;">Your Diagnostic Pathway Tracker</h2>
-        <div class="muted">Synthetic Case Reference: <strong>${escapeHtml(data.patient_id)}</strong> &middot; Pathway: ${escapeHtml(data.pathway_stream)}</div>
+        <div class="muted">Synthetic Case Reference: <strong>${escapeHtml(data.patient_id)}</strong></div>
       </div>
-      <span class="badge badge-ready_to_advance">Clinician-Verified View</span>
+      <span class="badge badge-source">Staff preview</span>
     </div>
 
     ${
@@ -524,57 +580,73 @@ function renderHarnessInitial() {
 }
 
 async function runHarness() {
-  try {
-    const res = await api("/api/harness/run-all", { method: "POST" });
-    const summaryEl = document.getElementById("harness-summary");
-    summaryEl.innerHTML = `
-      <div class="alert-banner ${res.all_passed ? "ok" : ""}">
-        Clinical Validation Harness Result: ${res.passed_count} / ${res.total_scenarios} scenarios PASSED
-        ${res.all_passed ? "(All self-correction, uncertainty, red-flag, and HITL bypass-blocking invariants verified.)" : "(Some invariants failed — inspect below.)"}
-      </div>
-    `;
-
-    document.getElementById("harness-results").innerHTML = res.scenarios
-      .map(
-        (s) => `
-        <div class="scenario-card ${s.passed ? "pass" : "fail"}">
-          <div class="card-top">
-            <strong>${escapeHtml(s.patient_id)} &mdash; ${escapeHtml(s.title)}</strong>
-            <span class="badge ${s.passed ? "badge-ready_to_advance" : "badge-high_risk"}">${s.passed ? "PASS" : "FAIL"}</span>
-          </div>
-          <p class="muted" style="margin:6px 0;">${escapeHtml(s.clinical_verification_goal)}</p>
-          <div style="font-size:0.82rem; display:grid; gap:4px;">
-            <div>Loop passes: <strong>${s.actual.passes}</strong> (expected ${s.expected.passes})</div>
-            <div>HITL pause triggered: <strong>${s.actual.paused ? "YES" : "NO"}</strong> (expected ${s.expected.paused ? "YES" : "NO"})</div>
-            <div>Self-corrected fields: <strong>${s.actual.self_corrected.length ? escapeHtml(s.actual.self_corrected.join(", ")) : "none"}</strong></div>
-            <div>Safety gate bypass blocked: <strong>${s.checks.bypass_gate_blocked ? "YES (403)" : "NO"}</strong></div>
-            <div>Flags raised: <strong>${s.actual.flag_codes.length ? escapeHtml(s.actual.flag_codes.join(", ")) : "none"}</strong></div>
-          </div>
+  const btn = document.getElementById("btn-run-harness");
+  const busyText =
+    state.config?.ai_reviewer_mode === "ollama"
+      ? `Running 7 scenarios with ${state.config.ollama_model || "MedGemma 2"}…`
+      : "Running 7 scenarios…";
+  await withBusy(btn, busyText, async () => {
+    try {
+      const res = await api("/api/harness/run-all", { method: "POST" });
+      const summaryEl = document.getElementById("harness-summary");
+      const reviewerLabel = res.ai_reviewer_name ? ` [${escapeHtml(res.ai_reviewer_name)}]` : "";
+      summaryEl.innerHTML = `
+        <div class="alert-banner ${res.all_passed ? "ok" : ""}">
+          Clinical Validation Harness Result${reviewerLabel}: ${res.passed_count} / ${res.total_scenarios} scenarios PASSED
+          ${res.all_passed ? "(All self-correction, uncertainty, red-flag, and HITL bypass-blocking invariants verified.)" : "(Some invariants failed — inspect below.)"}
         </div>
-      `
-      )
-      .join("");
+      `;
 
-    showToast(`Validation harness complete: ${res.passed_count}/${res.total_scenarios} passed.`, !res.all_passed);
-    await refreshAll();
-  } catch (err) {
-    showToast(err.message, true);
-  }
+      document.getElementById("harness-results").innerHTML = res.scenarios
+        .map(
+          (s) => `
+          <div class="scenario-card ${s.passed ? "pass" : "fail"}">
+            <div class="card-top">
+              <strong>${escapeHtml(s.patient_id)} &mdash; ${escapeHtml(s.title)}</strong>
+              <span class="badge ${s.passed ? "badge-ready_to_advance" : "badge-high_risk"}">${s.passed ? "PASS" : "FAIL"}</span>
+            </div>
+            <p class="muted" style="margin:6px 0;">${escapeHtml(s.clinical_verification_goal)}</p>
+            <div style="font-size:0.82rem; display:grid; gap:4px;">
+              <div>Loop passes: <strong>${s.actual.passes}</strong> (expected ${s.expected.passes})</div>
+              <div>HITL pause triggered: <strong>${s.actual.paused ? "YES" : "NO"}</strong> (expected ${s.expected.paused ? "YES" : "NO"})</div>
+              <div>Self-corrected fields: <strong>${s.actual.self_corrected.length ? escapeHtml(s.actual.self_corrected.join(", ")) : "none"}</strong></div>
+              <div>Safety gate bypass blocked: <strong>${s.checks.bypass_gate_blocked ? "YES (403)" : "NO"}</strong></div>
+              <div>Uncertainty score: <strong>${Number(s.actual.uncertainty_score ?? 0).toFixed(2)}</strong></div>
+              <div>Flags raised: <strong>${s.actual.flag_codes.length ? escapeHtml(s.actual.flag_codes.join(", ")) : "none"}</strong></div>
+            </div>
+          </div>
+        `
+        )
+        .join("");
+
+      showToast(`Validation harness complete: ${res.passed_count}/${res.total_scenarios} passed.`, !res.all_passed);
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 }
 
 // --- Global Buttons ---
-document.getElementById("btn-run-batch").addEventListener("click", async () => {
-  try {
-    const scope = document.getElementById("operating-scope-select").value;
-    const res = await api("/api/orchestrator/evaluate-batch", {
-      method: "POST",
-      body: JSON.stringify({ max_loops: 3, operating_scope: scope }),
-    });
-    showToast(`[${scope}] ${res.batch_prompt}`, res.paused_for_hitl_count > 0);
-    await refreshAll();
-  } catch (err) {
-    showToast(err.message, true);
-  }
+const batchBtn = document.getElementById("btn-run-batch");
+batchBtn.addEventListener("click", async () => {
+  const scope = document.getElementById("operating-scope-select").value;
+  const busyText =
+    scope === "clinical_assist_research" && state.config?.ai_reviewer_mode === "ollama"
+      ? `Running batch with ${state.config.ollama_model || "MedGemma 2"}…`
+      : "Running batch…";
+  await withBusy(batchBtn, busyText, async () => {
+    try {
+      const res = await api("/api/orchestrator/evaluate-batch", {
+        method: "POST",
+        body: JSON.stringify({ max_loops: 3, operating_scope: scope }),
+      });
+      showToast(`[${scope}] ${res.batch_prompt}`, res.paused_for_hitl_count > 0);
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 });
 
 document.getElementById("btn-reset-data").addEventListener("click", async () => {
@@ -690,7 +762,7 @@ document.getElementById("btn-import-fhir").addEventListener("click", async () =>
     box.innerHTML = `
       <strong>Ingested ${escapeHtml(res.patient.patient_id)}</strong> (scope: ${escapeHtml(res.operating_scope)}, passes: ${res.summary.passes_run}).
       <div>${escapeHtml(res.summary.prompt_message)}</div>
-      <div style="margin-top:6px;"><strong>Outbound FHIR R4 Task (for EPR / FDP worklist):</strong></div>
+      <div style="margin-top:6px;"><strong>Sample FHIR task for this synthetic case</strong></div>
       <pre>${escapeHtml(JSON.stringify(res.fhir_task, null, 2))}</pre>
     `;
     showToast(`FHIR bundle ${res.patient.patient_id} ingested and evaluated.`);

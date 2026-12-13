@@ -1,37 +1,81 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
+from app.adapters.import_guard import contains_identifier_pattern, require_synthetic_id
 from app.models import (
-    FlagSeverity,
     HITLReviewItem,
     PathwayStage,
     SyntheticPatient,
     WorkflowStatus,
 )
 
-# Forbidden real-PII keys on Patient resources during synthetic prototyping
-FORBIDDEN_PII_KEYS = {"name", "birthDate", "telecom", "address"}
-NHS_NUMBER_RE = re.compile(r"^\d{10}$")
+FORBIDDEN_PII_KEYS = {"name", "birthDate", "telecom", "address", "contact", "photo"}
+SUPPORTED_RESOURCES = {"Patient", "ServiceRequest", "Observation", "DiagnosticReport", "CarePlan"}
+SYNTHETIC_ID_SYSTEM = "https://example.nhs.uk/synthetic-id"
 
 
-def _check_synthetic_patient_guard(patient_resource: dict[str, Any]) -> None:
-    """Reject Patient resources containing real PII fields or 10-digit NHS numbers."""
-    present_pii = FORBIDDEN_PII_KEYS.intersection(patient_resource.keys())
-    if present_pii:
-        raise ValueError(
-            "Synthetic-only guard rejected FHIR Patient resource containing PII field(s): "
-            f"{', '.join(sorted(present_pii))}. Remove identifiable details before testing."
-        )
+class FhirInputError(ValueError):
+    """A safe, fixed-format error describing the expected demonstration input."""
 
-    for ident in patient_resource.get("identifier", []):
-        val = str(ident.get("value", "")).replace(" ", "")
-        if NHS_NUMBER_RE.match(val):
-            raise ValueError(
-                "Synthetic-only guard rejected 10-digit numeric identifier resembling an NHS number. "
-                "Use a synthetic ID such as 'SYN-FHIR-001'."
-            )
+
+def _screen_fhir_values(value: Any) -> None:
+    if isinstance(value, dict):
+        if FORBIDDEN_PII_KEYS.intersection(value):
+            raise FhirInputError("Synthetic-only guard rejected a personal details field.")
+        if "contained" in value:
+            raise FhirInputError("Contained FHIR resources are outside the demonstration format.")
+        for child in value.values():
+            _screen_fhir_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            _screen_fhir_values(child)
+    elif isinstance(value, (str, int)) and contains_identifier_pattern(str(value)):
+        raise FhirInputError("Synthetic-only guard rejected a value resembling a personal identifier.")
+
+
+def _read_single_case(bundle: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if bundle.get("resourceType") != "Bundle" or bundle.get("type") != "collection":
+        raise FhirInputError("Use a synthetic FHIR collection Bundle.")
+    _screen_fhir_values(bundle)
+    entries = bundle.get("entry")
+    if not isinstance(entries, list):
+        raise FhirInputError("Expected a list of FHIR Bundle entries.")
+    resources = []
+    for entry in entries:
+        resource = entry.get("resource") if isinstance(entry, dict) else None
+        if not isinstance(resource, dict) or resource.get("resourceType") not in SUPPORTED_RESOURCES:
+            raise FhirInputError("The bundle contains a malformed or unsupported resource.")
+        resources.append(resource)
+
+    patients = [r for r in resources if r["resourceType"] == "Patient"]
+    if len(patients) != 1:
+        raise FhirInputError("The demo bundle must contain exactly one synthetic Patient.")
+    patient = patients[0]
+    try:
+        patient_id = require_synthetic_id(patient.get("id"))
+    except ValueError as exc:
+        raise FhirInputError(str(exc)) from exc
+    for identifier in patient.get("identifier", []):
+        if not isinstance(identifier, dict) or (
+            identifier.get("system") != SYNTHETIC_ID_SYSTEM or identifier.get("value") != patient_id
+        ):
+            raise FhirInputError("Use only the demo identifier system and matching synthetic Patient ID.")
+
+    seen_singletons = set()
+    for resource in resources:
+        kind = resource["resourceType"]
+        if kind == "Patient":
+            continue
+        if resource.get("subject") != {"reference": f"Patient/{patient_id}"}:
+            raise FhirInputError("Every clinical resource needs a subject reference to the bundle's Patient.")
+        if "identifier" in resource:
+            raise FhirInputError("Clinical resource identifiers are outside the demonstration format.")
+        if kind != "DiagnosticReport":
+            if kind in seen_singletons:
+                raise FhirInputError("The demo accepts one ServiceRequest, Observation and CarePlan per case.")
+            seen_singletons.add(kind)
+    return resources, patient
 
 
 def _has_meta_tag(resource: dict[str, Any], code: str) -> bool:
@@ -40,25 +84,9 @@ def _has_meta_tag(resource: dict[str, Any], code: str) -> bool:
 
 
 def fhir_bundle_to_synthetic_patient(bundle: dict[str, Any]) -> SyntheticPatient:
-    """Translate an HL7 FHIR R4 (UK Core-aligned) Bundle into a SyntheticPatient record.
-
-    Demonstrates how this Level 4 tracker acts as a thin orchestration/validation layer
-    over existing Trust EPR / NHS FDP feeds rather than owning a siloed patient database.
-    """
-    if bundle.get("resourceType") != "Bundle":
-        raise ValueError("Expected FHIR resourceType 'Bundle'.")
-
-    entries = bundle.get("entry", [])
-    resources = [e.get("resource", {}) for e in entries if isinstance(e, dict)]
-
-    patient_res = next((r for r in resources if r.get("resourceType") == "Patient"), None)
-    if not patient_res:
-        raise ValueError("FHIR Bundle must contain a synthetic 'Patient' resource.")
-    _check_synthetic_patient_guard(patient_res)
-
-    patient_id = str(patient_res.get("id") or "").strip()
-    if not patient_id:
-        raise ValueError("FHIR Patient resource must include a synthetic 'id'.")
+    """Read the demonstration's single-case subset of FHIR R4."""
+    resources, patient_res = _read_single_case(bundle)
+    patient_id = patient_res["id"]
 
     case_label = f"FHIR Ingested Case ({patient_id})"
     for ext in patient_res.get("extension", []):
@@ -68,9 +96,9 @@ def fhir_bundle_to_synthetic_patient(bundle: dict[str, Any]) -> SyntheticPatient
     stage_data: dict[str, Any] = {}
     secondary_feeds: dict[str, Any] = {}
     notes: list[str] = []
-    referral_date = "2026-12-01"
+    referral_date = ""
     tumour_stream = "Suspected Cancer (FHIR)"
-    days_on_pathway = 0
+    days_on_pathway = None
     current_stage = PathwayStage.REFERRAL
 
     # 1. ServiceRequest -> USC referral metadata
@@ -89,7 +117,9 @@ def fhir_bundle_to_synthetic_patient(bundle: dict[str, Any]) -> SyntheticPatient
             stage_data["presenting_symptoms"] = "; ".join(reason_texts)
         for ext in sr.get("extension", []):
             if ext.get("url") == "https://example.nhs.uk/fhir/StructureDefinition/fds-days-on-pathway":
-                days_on_pathway = int(ext.get("valueInteger", 0))
+                days_on_pathway = ext.get("valueInteger")
+                if type(days_on_pathway) is not int or days_on_pathway < 0:
+                    raise FhirInputError("The synthetic pathway day count must be a non-negative integer.")
         for n in sr.get("note", []):
             if n.get("text"):
                 notes.append(str(n["text"]))
@@ -101,6 +131,7 @@ def fhir_bundle_to_synthetic_patient(bundle: dict[str, Any]) -> SyntheticPatient
             stage_data["ecog_performance_status"] = obs["valueInteger"]
 
     # 3. DiagnosticReport -> Imaging, biopsy, histopathology, staging
+    seen_reports = set()
     for dr in (r for r in resources if r.get("resourceType") == "DiagnosticReport"):
         category_codes = {
             c.get("code", "").upper()
@@ -109,7 +140,15 @@ def fhir_bundle_to_synthetic_patient(bundle: dict[str, Any]) -> SyntheticPatient
         }
         status = str(dr.get("status", "")).lower()
         conclusion = str(dr.get("conclusion") or "").strip()
-        target_dict = secondary_feeds if _has_meta_tag(dr, "secondary-feed") else stage_data
+        secondary = _has_meta_tag(dr, "secondary-feed")
+        mapped_categories = category_codes & {"RAD", "PAT", "BIOPSY", "STAGING"}
+        if len(mapped_categories) != 1:
+            raise FhirInputError("Each demo report must map to exactly one supported report category.")
+        report_slot = (secondary, mapped_categories.pop())
+        if report_slot in seen_reports:
+            raise FhirInputError("Multiple reports target the same demo field and feed.")
+        seen_reports.add(report_slot)
+        target_dict = secondary_feeds if secondary else stage_data
 
         # Only map final/amended reports as complete; preliminary/registered remain pending
         mapped_value = (
@@ -157,7 +196,7 @@ def fhir_bundle_to_synthetic_patient(bundle: dict[str, Any]) -> SyntheticPatient
 def synthetic_patient_to_fhir_task(
     patient: SyntheticPatient, review: HITLReviewItem | None
 ) -> dict[str, Any]:
-    """Emit a standard HL7 FHIR R4 Task resource for Trust EPR / NHS FDP worklists."""
+    """Describe a simulated review as a FHIR R4 Task proposal."""
     if patient.workflow_status == WorkflowStatus.PAUSED_FOR_HITL:
         task_status = "on-hold"
     elif patient.workflow_status == WorkflowStatus.READY_TO_ADVANCE:
@@ -168,28 +207,11 @@ def synthetic_patient_to_fhir_task(
         task_status = "in-progress"
 
     flags = review.flags if review else patient.last_flags
-    if any(f.severity == FlagSeverity.CRITICAL_RED_FLAG for f in flags):
-        priority = "stat"
-    elif any(f.severity == FlagSeverity.HIGH_RISK for f in flags):
-        priority = "urgent"
-    else:
-        priority = "routine"
-
-    return {
+    task = {
         "resourceType": "Task",
         "id": review.review_id if review else f"TASK-{patient.patient_id}",
-        "meta": {
-            "profile": ["https://fhir.hl7.org.uk/StructureDefinition/UKCore-Task"],
-            "tag": [
-                {
-                    "system": "https://example.nhs.uk/fhir/CodeSystem/orchestrator-scope",
-                    "code": review.operating_scope.value if review else "clinical_assist_research",
-                }
-            ],
-        },
         "status": task_status,
-        "intent": "order",
-        "priority": priority,
+        "intent": "proposal",
         "code": {
             "text": "Oncology Diagnostic Pathway Validation & Clinician HITL Sign-Off"
         },
@@ -211,6 +233,12 @@ def synthetic_patient_to_fhir_task(
             for f in flags
         ],
     }
+    if review:
+        task["meta"] = {"tag": [{
+            "system": "https://example.nhs.uk/fhir/CodeSystem/orchestrator-scope",
+            "code": review.operating_scope.value,
+        }]}
+    return task
 
 
 def build_sample_fhir_bundle() -> dict[str, Any]:
@@ -245,6 +273,7 @@ def build_sample_fhir_bundle() -> dict[str, Any]:
             {
                 "resource": {
                     "resourceType": "ServiceRequest",
+                    "subject": {"reference": "Patient/SYN-FHIR-001"},
                     "id": "SR-SYN-001",
                     "status": "active",
                     "intent": "order",
@@ -263,6 +292,7 @@ def build_sample_fhir_bundle() -> dict[str, Any]:
             {
                 "resource": {
                     "resourceType": "Observation",
+                    "subject": {"reference": "Patient/SYN-FHIR-001"},
                     "id": "OBS-ECOG-001",
                     "status": "final",
                     "code": {"text": "ECOG Performance Status"},
@@ -272,6 +302,7 @@ def build_sample_fhir_bundle() -> dict[str, Any]:
             {
                 "resource": {
                     "resourceType": "DiagnosticReport",
+                    "subject": {"reference": "Patient/SYN-FHIR-001"},
                     "id": "DR-RAD-PACS-001",
                     "meta": {"tag": [{"code": "secondary-feed"}]},
                     "status": "final",
@@ -282,6 +313,7 @@ def build_sample_fhir_bundle() -> dict[str, Any]:
             {
                 "resource": {
                     "resourceType": "DiagnosticReport",
+                    "subject": {"reference": "Patient/SYN-FHIR-001"},
                     "id": "DR-BIOPSY-001",
                     "status": "final",
                     "category": [{"coding": [{"code": "BIOPSY"}]}],
@@ -291,6 +323,7 @@ def build_sample_fhir_bundle() -> dict[str, Any]:
             {
                 "resource": {
                     "resourceType": "DiagnosticReport",
+                    "subject": {"reference": "Patient/SYN-FHIR-001"},
                     "id": "DR-STAGING-001",
                     "status": "final",
                     "category": [{"coding": [{"code": "STAGING"}]}],
@@ -300,6 +333,7 @@ def build_sample_fhir_bundle() -> dict[str, Any]:
             {
                 "resource": {
                     "resourceType": "DiagnosticReport",
+                    "subject": {"reference": "Patient/SYN-FHIR-001"},
                     "id": "DR-PAT-001",
                     "status": "preliminary",
                     "category": [{"coding": [{"code": "PAT"}]}],
@@ -309,6 +343,7 @@ def build_sample_fhir_bundle() -> dict[str, Any]:
             {
                 "resource": {
                     "resourceType": "CarePlan",
+                    "subject": {"reference": "Patient/SYN-FHIR-001"},
                     "id": "CP-SYN-001",
                     "status": "active",
                     "intent": "plan",

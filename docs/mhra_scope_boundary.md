@@ -1,37 +1,20 @@
-# MHRA Intended Purpose & Regulatory Scope Boundary (Draft Prototype)
+# Intended purpose and medical device assessment
 
-> **Status:** Draft educational / concept prototype using **synthetic data only**. Not UKCA/CE marked and not approved for live clinical use.
+**Assessment context, 13 December 2026.** This local demonstrator is for developers and clinical staff learning how pathway review works on invented oncology cases. A user imports or selects a synthetic referral, checks simulated milestones and approves a sample update. This version is unsuitable for clinical care, emergency detection or national waiting-time reporting. [Tracker overview](../README.md)
 
-## 1. Why This Boundary Matters
+## Functions to assess
 
-Under the **UK Medical Devices Regulations 2002** and MHRA standalone software guidance, whether a pathway tracker counts as **Software as a Medical Device (SaMD)** depends on its **Intended Purpose** and whether it performs automated reasoning on individual patient data for diagnosis, monitoring, triage, or treatment decisions.
-
-- **Typically outside SaMD (Administrative / Workflow Software):** Tracking whether required administrative steps or reports exist, monitoring operational targets (e.g. NHS 28-day Faster Diagnosis Standard deadlines), and displaying plain-English status updates explicitly authored or approved by a clinician.
-- **Borderline / Likely Inside SaMD (Clinical Triage / Decision Support):** Automatically reading free-text clinical notes to detect clinical emergencies (e.g. suspected MSCC or neutropenic sepsis), detecting clinical contradictions, or computing patient-specific clinical risk/uncertainty scores — **even when a Human-in-the-Loop clinician reviews the flag**.
-
-## 2. Two Explicit Operating Scopes Built Into This Prototype
-
-To make this boundary transparent during discussions with a Trust Clinical Safety Officer (CSO) or digital governance team, the orchestrator supports two explicit modes (`OperatingScope` in `app/models.py`):
-
-| Capability | `admin_only` (Administrative Non-SaMD Scope) | `clinical_assist_research` (Potential SaMD Scope) |
+| Configuration | Function | Significance for the assessment |
 |---|---|---|
-| Mandatory stage field completeness check | Enabled | Enabled |
-| Secondary feed reconciliation (unlinked report sync) | Enabled | Enabled |
-| Date sequence & NHS 28-day FDS target tracking | Enabled | Enabled |
-| HITL Pause & Sign-Off Gate + immutable audit trail | Enabled | Enabled |
-| Clinician-approved plain-English Patient View | Enabled | Enabled |
-| Acute oncology red-flag text screening (e.g. MSCC, sepsis) | **Disabled** | Enabled |
-| Clinical contradiction logic (biopsy vs histopathology) | **Disabled** | Enabled |
-| AI clinical note ambiguity / uncertainty scoring | **Disabled** | Enabled |
+| `admin_only` (default) | Checks whether fields are present, reconciles simulated reports and flags elapsed time. A reviewer can approve an internal stage and separately publish a template update. | Describe exactly what the proposed output means and what staff would do with it. An incorrect message or stage can still delay follow-up or disclose information prematurely. |
+| `clinical_assist_research` | Adds patient-specific keyword screening for possible acute oncology emergencies, contradiction checks and an uncertainty score. | Use on real cases to influence triage or escalation could bring the software within medical device regulation. The score has no validated clinical interpretation. |
 
-## 3. Recommended Positioning for an Initial NHS Trust Pilot
+[Certain] MHRA assesses software against its intended medical purpose. Its guidance asks manufacturers to specify the function, target population, intended users and use environment. Clinician review, a mode name or the choice of hosting platform cannot settle the qualification of the product. [MHRA software guidance](https://www.gov.uk/government/publications/medical-devices-software-applications-apps) and [MHRA intended purpose guidance](https://www.gov.uk/government/publications/crafting-an-intended-purpose-in-the-context-of-software-as-a-medical-device-samd)
 
-1. **Phase 1 (Shadow / Administrative Pilot):** Position and configure the tool strictly in `admin_only` mode — an operational completeness and deadline orchestration layer that flags missing paperwork/reports and routes clinician-approved pathway updates. Still complete full **DCB0129 / DCB0160**, **DTAC**, and **DPIA** governance with the local Trust.
-2. **Phase 2 (If Clinical Red-Flag Screening or AI Note Triage Is Desired):** Treat the tool as potential **SaMD** and seek formal MHRA qualification advice before any live deployment, budgeting for **ISO 13485** (QMS), **IEC 62304** (software lifecycle), **ISO 14971** (risk management), and formal clinical evaluation.
+## Decision before a proposed NHS use
 
-## 4. Explicit Out-of-Scope Statements (Never Permitted in Either Mode)
+The prospective manufacturer and Trust clinical lead should record the exact version, enabled functions, users, patient population and decisions each output would inform. Include clinical alerts, missing-result prompts, reconciliation, suggested next steps and patient wording in the assessment. Record who can enable the research functions and how the intended configuration will be verified.
 
-- Never diagnoses cancer or rules out malignancy.
-- Never autonomously discharges a patient from a cancer pathway.
-- Never modifies clinical treatment plans or prescribes medication.
-- Never publishes clinical findings to a patient without explicit clinician sign-off.
+For deployment in England, the manufacturer should document its qualification decision under the UK Medical Devices Regulations 2002 as amended. Where the product qualifies, determine its classification, applicable conformity assessment, registration and ongoing monitoring obligations before supply or use as applicable. Escalate borderline questions for specialist regulatory advice. Reassess when enabling a clinical function, introducing a live model or changing who acts on an output. [UK Medical Devices Regulations 2002](https://www.legislation.gov.uk/uksi/2002/618/contents) and [MHRA guidance on regulating medical devices in the UK](https://www.gov.uk/guidance/regulating-medical-devices-in-the-uk)
+
+The clinical safety and local assurance work also covers administrative failures that could harm a patient. Owners and outstanding actions are in the [clinical safety hazard log](clinical_safety_hazard_log.md).

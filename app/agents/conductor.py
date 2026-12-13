@@ -72,13 +72,11 @@ class PathwayConductor:
         self,
         patient: SyntheticPatient,
         max_loops: int = 3,
-        operating_scope: OperatingScope = OperatingScope.CLINICAL_ASSIST_RESEARCH,
+        operating_scope: OperatingScope = OperatingScope.ADMIN_ONLY,
     ) -> ConductorEvaluation:
         max_loops = max(1, min(max_loops, 5))
         spec = STAGE_SPECS[patient.current_stage]
         proposed_next = spec.next_stage
-        # Patient draft describes either the next stage (if advancing) or current stage
-        patient_target_stage = proposed_next or patient.current_stage
 
         trace: list[LoopTraceStep] = []
         self_corrected_all: dict[str, object] = {}
@@ -126,12 +124,17 @@ class PathwayConductor:
             )
 
             # Step C: Pluggable AI reviewer (additive only — cannot clear det_flags)
-            ai_result = self.ai_reviewer.review(
-                patient=patient,
-                deterministic_flags=det_flags,
-                target_stage_for_patient=patient_target_stage,
-                operating_scope=operating_scope,
-            )
+            if operating_scope == OperatingScope.ADMIN_ONLY:
+                ai_result = SimulatedClinicalAIReviewer.template_review(patient.current_stage)
+                review_agent = "StageTemplate"
+            else:
+                ai_result = self.ai_reviewer.review(
+                    patient=patient.model_copy(deep=True),
+                    deterministic_flags=[flag.model_copy(deep=True) for flag in det_flags],
+                    target_stage_for_patient=patient.current_stage,
+                    operating_scope=operating_scope,
+                )
+                review_agent = self.ai_reviewer.name
             # Combine deterministically so AI can NEVER remove deterministic flags
             combined_flags = list(det_flags) + list(ai_result.flags)
             final_flags = combined_flags
@@ -141,8 +144,8 @@ class PathwayConductor:
             trace.append(
                 LoopTraceStep(
                     pass_number=pass_num,
-                    agent=self.ai_reviewer.name,
-                    action="evaluate_ambiguity_and_draft_patient_update",
+                    agent=review_agent,
+                    action="draft_patient_update",
                     outcome=(
                         "clean"
                         if not ai_result.flags
@@ -185,7 +188,7 @@ class PathwayConductor:
                     flags=final_flags,
                     uncertainty_score=final_uncertainty,
                     requires_hitl_pause=False,
-                    prompt_message="All automated checks passed. Clinician sign-off required to advance stage or publish patient update.",
+                    prompt_message=f"Checks in {operating_scope.value} mode are complete. Review before advancing or publishing.",
                     draft_patient_update=final_draft,
                     loop_trace=trace,
                 )
@@ -224,7 +227,7 @@ class PathwayConductor:
             reason = (
                 "Loop limit reached with unresolved flags."
                 if pass_num == max_loops and auto_resolvable_fields
-                else "Unresolvable clinical safety flags or high uncertainty detected."
+                else "Outstanding findings require a review."
             )
             trace.append(
                 LoopTraceStep(

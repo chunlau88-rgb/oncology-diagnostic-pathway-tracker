@@ -13,19 +13,22 @@
       <div class="brand-badge">L4</div>
       <div>
         <h1>Oncology Diagnostic Pathway Tracker</h1>
-        <p class="subtitle">NHS 28-Day Faster Diagnosis Prototype &middot; Self-Evaluating Validation Loop &amp; HITL Safety Gate</p>
+        <p class="subtitle">Synthetic cancer pathway tracker for England &middot; Administrative waiting-time snapshots and illustrative local milestones</p>
       </div>
     </div>
-    <div class="synthetic-banner" role="status">
-      SYNTHETIC TEST DATA ONLY &mdash; NOT FOR REAL CLINICAL USE
+    <div class="topbar-badges">
+      <div id="ai-reviewer-badge" class="reviewer-pill" role="status">AI Reviewer: Loading&hellip;</div>
+      <div class="synthetic-banner" role="status">
+        SYNTHETIC TEST DATA ONLY &mdash; NOT FOR REAL CLINICAL USE
+      </div>
     </div>
   </header>
 
   <nav class="tabs" aria-label="Workspace views">
     <button class="tab-btn active" data-tab="clinician">Clinician View &amp; HITL Queue</button>
-    <button class="tab-btn" data-tab="patient">Patient View (Safe Tracker)</button>
+    <button class="tab-btn" data-tab="patient">Staff preview of patient updates</button>
     <button class="tab-btn" data-tab="import">Import Data (CSV / FHIR)</button>
-    <button class="tab-btn" data-tab="harness">Clinical Validation Harness</button>
+    <button class="tab-btn" data-tab="harness">Synthetic scenario tests</button>
   </nav>
 
   <main class="container">
@@ -34,9 +37,9 @@
       <div class="toolbar">
         <div class="metrics-row" id="clinician-metrics"></div>
         <div class="toolbar-actions">
-          <select id="operating-scope-select" aria-label="MHRA Operating Scope" style="width:auto; font-weight:600;">
-            <option value="clinical_assist_research">Scope: Clinical Assist (Research / Potential SaMD)</option>
-            <option value="admin_only">Scope: Admin-Only (Non-SaMD Pathway Tracking)</option>
+          <select id="operating-scope-select" aria-label="Evaluation mode" style="width:auto; font-weight:600;">
+            <option value="admin_only" selected>Administrative checks (clinical screening off)</option>
+            <option value="clinical_assist_research" disabled>Clinical screening (synthetic research only)</option>
           </select>
           <button id="btn-run-batch" class="btn btn-primary">Run Level 4 Batch Check</button>
           <button id="btn-reset-data" class="btn btn-secondary">Reset Synthetic Cohort</button>
@@ -63,7 +66,7 @@
 
       <section class="panel audit-panel">
         <div class="panel-header">
-          <h2>Immutable Audit Trail</h2>
+          <h2>Local audit history</h2>
           <button id="btn-refresh-audit" class="btn btn-small btn-secondary">Refresh</button>
         </div>
         <div id="audit-log-list" class="audit-list"></div>
@@ -84,7 +87,7 @@
     <!-- ==================== TAB 3: IMPORT DATA (CSV / FHIR) ==================== -->
     <section id="tab-import" class="tab-panel">
       <div class="alert-banner" style="background:#fffbeb; border-color:#f59e0b; border-left-color:#d97706; color:#78350f;">
-        SYNTHETIC DATA ONLY: Automatic PII guard blocks CSV columns or cells containing NHS numbers, dates of birth, UK postcodes, emails, mobile numbers, or patient names. Never upload real NHS clinic lists here.
+        Use invented cases only. Import checks recognise some identifying fields and patterns. A name or other personal detail in free text can pass these checks.
       </div>
 
       <div class="import-grid">
@@ -110,7 +113,7 @@
 
           <label class="checkbox-row">
             <input type="checkbox" id="csv-auto-eval" checked />
-            <span>Immediately run Level 4 validation loop using the active MHRA Scope</span>
+            <span>Immediately run Level 4 validation loop using the selected evaluation mode</span>
           </label>
 
           <div class="decision-buttons">
@@ -124,11 +127,11 @@
         <!-- Card 2: FHIR R4 Bundle Import -->
         <div class="panel">
           <div class="panel-header">
-            <h2>2. Import HL7 FHIR R4 Bundle (EPR / FDP)</h2>
+            <h2>2. Import synthetic FHIR bundle</h2>
             <button id="btn-load-sample-fhir" class="btn btn-small btn-secondary">Load Sample FHIR Bundle</button>
           </div>
           <p class="muted" style="margin-top:0;">
-            Demonstrates thin orchestration over Trust FHIR R4 feeds (<code>Patient</code>, <code>ServiceRequest</code>, <code>DiagnosticReport</code>, <code>CarePlan</code>) and emits an outbound FHIR <code>Task</code>.
+            Demonstrates selected fields in a synthetic FHIR R4 bundle (<code>Patient</code>, <code>ServiceRequest</code>, <code>DiagnosticReport</code>, <code>CarePlan</code>) and displays a sample FHIR <code>Task</code>.
           </p>
 
           <div class="form-row">
@@ -155,10 +158,10 @@
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2>Clinical Validation &amp; Human Testing Harness</h2>
+            <h2>Synthetic scenario tests</h2>
             <p class="muted">
               Simulates missing data, unlinked hospital feeds, ambiguous clinical notes, acute oncology red flags,
-              and 28-day FDS breaches to verify the Level 4 validation loop and HITL pause gate.
+              and open waiting-time snapshots over 28 days to exercise the review workflow.
             </p>
           </div>
           <button id="btn-run-harness" class="btn btn-primary">Run All 7 Validation Scenarios</button>
